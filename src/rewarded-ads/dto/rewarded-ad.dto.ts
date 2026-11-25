@@ -1,5 +1,8 @@
 import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
-import { RewardedPlacement } from '../types/rewarded-ad.type';
+import {
+  FreeVideoGateStage,
+  RewardedPlacement,
+} from '../types/rewarded-ad.type';
 
 export class CreateRewardedSessionDto {
   @IsEnum(RewardedPlacement)
@@ -9,4 +12,8 @@ export class CreateRewardedSessionDto {
   @IsString()
   @MaxLength(120)
   contextId?: string;
+
+  @IsOptional()
+  @IsEnum(FreeVideoGateStage)
+  gateStage?: FreeVideoGateStage;
 }

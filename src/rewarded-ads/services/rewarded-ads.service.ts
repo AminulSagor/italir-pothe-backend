@@ -20,6 +20,7 @@ import { StorePackageType } from 'src/package-store/types/package-store.type';
 import { UserStoreWallet } from 'src/package-store/entities/user-store-wallet.entity';
 import { User } from 'src/users/entities/user.entity';
 import { CreateRewardedSessionDto } from '../dto/rewarded-ad.dto';
+import { FreeVideoEntitlement } from '../entities/free-video-entitlement.entity';
 import { RewardedAdSession } from '../entities/rewarded-ad-session.entity';
 import { RewardedUserState } from '../entities/rewarded-user-state.entity';
 import {
@@ -135,6 +136,14 @@ export class RewardedAdsService implements OnModuleInit {
       return { required: false, reason: 'disabled' };
     }
 
+    if (
+      dto.placement === RewardedPlacement.FREE_VIDEO &&
+      dto.contextId?.trim() &&
+      dto.gateStage
+    ) {
+      return this.createFreeVideoSession(userId, dto);
+    }
+
     if (INTERVAL_PLACEMENTS.has(dto.placement))
       return this.createIntervalSession(userId, dto);
 
@@ -142,6 +151,7 @@ export class RewardedAdsService implements OnModuleInit {
       userId,
       placement: dto.placement,
       contextId: dto.contextId?.trim() || null,
+      gateStage: null,
       status: RewardedSessionStatus.PENDING,
       transactionId: null,
       adShownAt: null,
@@ -314,6 +324,22 @@ export class RewardedAdsService implements OnModuleInit {
     session: RewardedAdSession,
   ) {
     const state = await this.lockState(manager, session.userId);
+    if (
+      session.placement === RewardedPlacement.FREE_VIDEO &&
+      session.contextId &&
+      session.gateStage
+    ) {
+      await manager.getRepository(FreeVideoEntitlement).upsert(
+        {
+          userId: session.userId,
+          contextId: session.contextId,
+          gateStage: session.gateStage,
+          sessionId: session.id,
+          grantedAt: new Date(),
+        },
+        ['userId', 'contextId', 'gateStage'],
+      );
+    }
     if (INTERVAL_PLACEMENTS.has(session.placement)) {
       state.counters = {
         ...state.counters,
@@ -470,6 +496,7 @@ export class RewardedAdsService implements OnModuleInit {
         userId,
         placement: dto.placement,
         contextId: dto.contextId?.trim() || null,
+        gateStage: null,
         status: RewardedSessionStatus.PENDING,
         transactionId: null,
         expiresAt: new Date(Date.now() + 15 * 60 * 1000),
@@ -487,6 +514,78 @@ export class RewardedAdsService implements OnModuleInit {
     });
   }
 
+  private async createFreeVideoSession(
+    userId: string,
+    dto: CreateRewardedSessionDto,
+  ) {
+    const contextId = dto.contextId!.trim();
+    const gateStage = dto.gateStage!;
+    return this.dataSource.transaction(async (manager) => {
+      // Serialize only this durable gate key. Reusing the user-state row lock
+      // would invert the SSV lock order (session -> state) and risk deadlocks.
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`free-video:${userId}:${contextId}:${gateStage}`],
+      );
+      const entitlement = await manager
+        .getRepository(FreeVideoEntitlement)
+        .findOneBy({ userId, contextId, gateStage });
+      if (entitlement) return this.entitlementResponse(entitlement);
+
+      const recoverableSince = new Date(
+        Date.now() -
+          this.boundedInteger('REWARDED_SSV_MAX_DELAY_HOURS', 24, 1, 168) *
+            60 *
+            60 *
+            1000,
+      );
+      const existing = await manager
+        .getRepository(RewardedAdSession)
+        .createQueryBuilder('session')
+        .where('session.userId = :userId', { userId })
+        .andWhere('session.placement = :placement', {
+          placement: RewardedPlacement.FREE_VIDEO,
+        })
+        .andWhere('session.contextId = :contextId', { contextId })
+        .andWhere('session.gateStage = :gateStage', { gateStage })
+        .andWhere('session.status = :status', {
+          status: RewardedSessionStatus.PENDING,
+        })
+        .andWhere('session.createdAt > :recoverableSince', {
+          recoverableSince,
+        })
+        .andWhere('session.canceledAt IS NULL')
+        .orderBy('session.createdAt', 'DESC')
+        .getOne();
+
+      if (
+        existing &&
+        (existing.expiresAt > new Date() || this.hasClientStarted(existing))
+      ) {
+        this.logger.debug(
+          `Reusing free-video session=${this.shortId(existing.id)} stage=${gateStage} pendingVerification=${this.hasClientStarted(existing)}`,
+        );
+        return this.requiredSession(existing, true);
+      }
+      const session = manager.create(RewardedAdSession, {
+        userId,
+        placement: RewardedPlacement.FREE_VIDEO,
+        contextId,
+        gateStage,
+        status: RewardedSessionStatus.PENDING,
+        transactionId: null,
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+        adShownAt: null,
+        clientEarnedAt: null,
+        canceledAt: null,
+        verifiedAt: null,
+        grantedAt: null,
+      });
+      await manager.save(session);
+      return this.requiredSession(session, false);
+    });
+  }
+
   private requiredSession(session: RewardedAdSession, resumed: boolean) {
     return {
       required: true,
@@ -496,6 +595,21 @@ export class RewardedAdsService implements OnModuleInit {
       expiresAt: session.expiresAt,
       resumed,
       verificationPending: resumed && this.hasClientStarted(session),
+      contextId: session.contextId,
+      gateStage: session.gateStage,
+    };
+  }
+
+  private entitlementResponse(entitlement: FreeVideoEntitlement) {
+    return {
+      required: false,
+      reason: 'entitlement',
+      granted: true,
+      entitlementGranted: true,
+      sessionId: entitlement.sessionId,
+      contextId: entitlement.contextId,
+      gateStage: entitlement.gateStage,
+      grantedAt: entitlement.grantedAt,
     };
   }
 
@@ -504,6 +618,8 @@ export class RewardedAdsService implements OnModuleInit {
     return {
       id: session.id,
       placement: session.placement,
+      contextId: session.contextId,
+      gateStage: session.gateStage,
       status: canceled ? 'canceled' : session.status,
       granted: session.status === RewardedSessionStatus.GRANTED,
       verificationPending:

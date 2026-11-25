@@ -1,8 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/require-await */
 import { generateKeyPairSync, sign } from 'crypto';
+import { FreeVideoEntitlement } from '../entities/free-video-entitlement.entity';
 import { RewardedAdSession } from '../entities/rewarded-ad-session.entity';
 import { RewardedUserState } from '../entities/rewarded-user-state.entity';
 import {
+  FreeVideoGateStage,
   RewardedPlacement,
   RewardedSessionStatus,
 } from '../types/rewarded-ad.type';
@@ -26,6 +28,7 @@ describe('RewardedAdsService', () => {
       updatedAt: new Date(),
     };
     const sessionRows: RewardedAdSession[] = [];
+    const entitlementRows: FreeVideoEntitlement[] = [];
     let sessionSequence = 0;
 
     const sessionQuery = () => {
@@ -57,8 +60,15 @@ describe('RewardedAdsService', () => {
                 (item) =>
                   item.userId === parameters.userId &&
                   item.placement === parameters.placement &&
+                  (!parameters.contextId ||
+                    item.contextId === parameters.contextId) &&
+                  (!parameters.gateStage ||
+                    item.gateStage === parameters.gateStage) &&
                   item.status === RewardedSessionStatus.PENDING &&
-                  item.expiresAt > new Date() &&
+                  (!parameters.now ||
+                    item.expiresAt > (parameters.now as Date)) &&
+                  (!parameters.recoverableSince ||
+                    item.createdAt > (parameters.recoverableSince as Date)) &&
                   item.canceledAt == null,
               ) ?? null
           );
@@ -91,8 +101,39 @@ describe('RewardedAdsService', () => {
     const stateRepository = {
       createQueryBuilder: jest.fn(stateQuery),
     };
+    const entitlementRepository = {
+      findOneBy: jest.fn(
+        async (where: Partial<FreeVideoEntitlement>) =>
+          entitlementRows.find((item) =>
+            Object.entries(where).every(
+              ([key, value]) =>
+                item[key as keyof FreeVideoEntitlement] === value,
+            ),
+          ) ?? null,
+      ),
+      upsert: jest.fn(async (value: Partial<FreeVideoEntitlement>) => {
+        const existing = entitlementRows.find(
+          (item) =>
+            item.userId === value.userId &&
+            item.contextId === value.contextId &&
+            item.gateStage === value.gateStage,
+        );
+        if (existing) {
+          Object.assign(existing, value, { updatedAt: new Date() });
+          return { identifiers: [{ id: existing.id }] };
+        }
+        entitlementRows.push({
+          id: `entitlement-${entitlementRows.length + 1}`,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...value,
+        } as FreeVideoEntitlement);
+        return { identifiers: [] };
+      }),
+    };
 
     const manager = {
+      query: jest.fn(async () => []),
       createQueryBuilder: jest.fn(() => {
         const insert = {
           insert: jest.fn(() => insert),
@@ -106,6 +147,7 @@ describe('RewardedAdsService', () => {
       getRepository: jest.fn((entity: unknown) => {
         if (entity === RewardedAdSession) return sessionRepository;
         if (entity === RewardedUserState) return stateRepository;
+        if (entity === FreeVideoEntitlement) return entitlementRepository;
         return {
           findOneBy: jest.fn(async () => null),
           increment: jest.fn(async () => undefined),
@@ -180,7 +222,7 @@ describe('RewardedAdsService', () => {
         refreshLapsedSubscriptionsForUser: jest.fn(async () => undefined),
       } as never,
     );
-    return { service, state, sessionRows };
+    return { service, state, sessionRows, entitlementRows };
   };
 
   async function advanceAndVerify(
@@ -294,6 +336,158 @@ describe('RewardedAdsService', () => {
     ]);
     expect(first.sessionId).toBe(second.sessionId);
     expect(sessionRows).toHaveLength(1);
+  });
+
+  it('keeps the legacy free-video request shape valid', async () => {
+    const { service, sessionRows, entitlementRows } = build(false, {
+      NODE_ENV: 'test',
+    });
+    const session = await service.createSession('user-id', {
+      placement: RewardedPlacement.FREE_VIDEO,
+      contextId: 'chapter-1',
+    });
+
+    expect(session).toMatchObject({ required: true });
+    expect(sessionRows[0].gateStage).toBeNull();
+    await service.completeDevelopmentSession('user-id', session.sessionId);
+    expect(entitlementRows).toHaveLength(0);
+  });
+
+  it('reuses a started free-video session while SSV is pending', async () => {
+    const { service, sessionRows } = build(false, { NODE_ENV: 'test' });
+    const request = {
+      placement: RewardedPlacement.FREE_VIDEO,
+      contextId: 'chapter-1',
+      gateStage: FreeVideoGateStage.INITIAL,
+    };
+    const first = await service.createSession('user-id', request);
+    await service.markClientShown('user-id', first.sessionId);
+    await service.markClientEarned('user-id', first.sessionId);
+
+    await expect(
+      service.createSession('user-id', request),
+    ).resolves.toMatchObject({
+      required: true,
+      resumed: true,
+      verificationPending: true,
+      sessionId: first.sessionId,
+    });
+    expect(sessionRows).toHaveLength(1);
+  });
+
+  it('keeps initial and 60-percent free-video entitlements independent', async () => {
+    const { service, entitlementRows } = build(false, { NODE_ENV: 'test' });
+    const initial = await service.createSession('user-id', {
+      placement: RewardedPlacement.FREE_VIDEO,
+      contextId: 'chapter-1',
+      gateStage: FreeVideoGateStage.INITIAL,
+    });
+    await service.completeDevelopmentSession('user-id', initial.sessionId);
+
+    await expect(
+      service.createSession('user-id', {
+        placement: RewardedPlacement.FREE_VIDEO,
+        contextId: 'chapter-1',
+        gateStage: FreeVideoGateStage.INITIAL,
+      }),
+    ).resolves.toMatchObject({
+      required: false,
+      reason: 'entitlement',
+      entitlementGranted: true,
+    });
+    await expect(
+      service.createSession('user-id', {
+        placement: RewardedPlacement.FREE_VIDEO,
+        contextId: 'chapter-1',
+        gateStage: FreeVideoGateStage.PROGRESS_60,
+      }),
+    ).resolves.toMatchObject({ required: true });
+    expect(entitlementRows).toHaveLength(1);
+  });
+
+  it('discovers a durable entitlement after late duplicate SSV callbacks', async () => {
+    const { service, sessionRows, entitlementRows } = build(false, {
+      NODE_ENV: 'production',
+      ADMOB_REWARDED_ALLOWED_AD_UNIT_IDS: 'ca-app-pub-123/456',
+    });
+    const request = {
+      placement: RewardedPlacement.FREE_VIDEO,
+      contextId: 'chapter-1',
+      gateStage: FreeVideoGateStage.PROGRESS_60,
+    };
+    const session = await service.createSession('user-id', request);
+    await service.markClientShown('user-id', session.sessionId);
+    await service.markClientEarned('user-id', session.sessionId);
+    sessionRows[0].expiresAt = new Date(Date.now() - 1_000);
+    sessionRows[0].status = RewardedSessionStatus.EXPIRED;
+
+    const { privateKey, publicKey } = generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+    });
+    const signedData =
+      `ad_unit=ca-app-pub-123/456&custom_data=${session.sessionId}` +
+      '&transaction_id=late-free-video&user_id=user-id';
+    const signature = sign(
+      'sha256',
+      Buffer.from(signedData),
+      privateKey,
+    ).toString('base64url');
+    (service as unknown as { ssvKeys: unknown }).ssvKeys = {
+      expiresAt: Date.now() + 60_000,
+      keys: [
+        {
+          keyId: 123,
+          pem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+        },
+      ],
+    };
+    const query = {
+      ad_unit: 'ca-app-pub-123/456',
+      custom_data: session.sessionId,
+      transaction_id: 'late-free-video',
+      user_id: 'user-id',
+      signature,
+      key_id: '123',
+    };
+    const originalUrl = `/rewarded-ads/ssv?${signedData}&signature=${signature}&key_id=123`;
+
+    await expect(
+      service.handleSsvCallback(originalUrl, query),
+    ).resolves.toEqual({
+      granted: true,
+      placement: RewardedPlacement.FREE_VIDEO,
+    });
+    await expect(
+      service.handleSsvCallback(originalUrl, query),
+    ).resolves.toEqual({ granted: true, duplicate: true });
+    await expect(
+      service.createSession('user-id', request),
+    ).resolves.toMatchObject({
+      required: false,
+      reason: 'entitlement',
+      entitlementGranted: true,
+      sessionId: session.sessionId,
+    });
+    expect(entitlementRows).toHaveLength(1);
+  });
+
+  it('bypasses legacy and staged gates when ads are disabled', async () => {
+    const { service, sessionRows } = build(false, { ADS_ENABLED: 'false' });
+
+    await expect(
+      service.createSession('user-id', {
+        placement: RewardedPlacement.FREE_VIDEO,
+        contextId: 'chapter-1',
+      }),
+    ).resolves.toEqual({ required: false, reason: 'ad_free' });
+    await expect(
+      service.createSession('user-id', {
+        placement: RewardedPlacement.FREE_VIDEO,
+        contextId: 'chapter-1',
+        gateStage: FreeVideoGateStage.INITIAL,
+      }),
+    ).resolves.toEqual({ required: false, reason: 'ad_free' });
+    expect(sessionRows).toHaveLength(0);
   });
 
   it('verifies signed SSV and makes duplicate callbacks idempotent', async () => {

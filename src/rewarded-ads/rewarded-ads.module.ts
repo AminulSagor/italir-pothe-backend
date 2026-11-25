@@ -5,6 +5,7 @@ import { CoursePurchaseOrder } from 'src/module-2/course-commerce/entities/cours
 import { UserStoreWallet } from 'src/package-store/entities/user-store-wallet.entity';
 import { User } from 'src/users/entities/user.entity';
 import { RewardedAdsController } from './controllers/rewarded-ads.controller';
+import { FreeVideoEntitlement } from './entities/free-video-entitlement.entity';
 import { RewardedAdSession } from './entities/rewarded-ad-session.entity';
 import { RewardedUserState } from './entities/rewarded-user-state.entity';
 import { RewardedAdsService } from './services/rewarded-ads.service';
@@ -14,6 +15,7 @@ import { RewardedAdsService } from './services/rewarded-ads.service';
     GooglePlaySubscriptionsModule,
     TypeOrmModule.forFeature([
       RewardedAdSession,
+      FreeVideoEntitlement,
       RewardedUserState,
       CoursePurchaseOrder,
       UserStoreWallet,

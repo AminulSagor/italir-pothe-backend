@@ -19,6 +19,11 @@ export enum RewardedSessionStatus {
   EXPIRED = 'expired',
 }
 
+export enum FreeVideoGateStage {
+  INITIAL = 'initial',
+  PROGRESS_60 = 'progress_60',
+}
+
 export const INTERVAL_PLACEMENTS = new Set<RewardedPlacement>([
   RewardedPlacement.CAREER_MODULE,
   RewardedPlacement.QUIZ_OPEN,

@@ -7,6 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import {
+  FreeVideoGateStage,
   RewardedPlacement,
   RewardedSessionStatus,
 } from '../types/rewarded-ad.type';
@@ -21,6 +22,8 @@ export class RewardedAdSession {
   @Column({ type: 'varchar', length: 120, nullable: true }) contextId:
     | string
     | null;
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  gateStage: FreeVideoGateStage | null;
   @Column({
     type: 'enum',
     enum: RewardedSessionStatus,
