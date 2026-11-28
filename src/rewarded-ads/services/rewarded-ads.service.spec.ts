@@ -405,6 +405,23 @@ describe('RewardedAdsService', () => {
     expect(entitlementRows).toHaveLength(1);
   });
 
+  it('requires a new free-video ad after the three-hour unlock expires', async () => {
+    const { service, entitlementRows } = build(false, { NODE_ENV: 'test' });
+    const request = {
+      placement: RewardedPlacement.FREE_VIDEO,
+      contextId: 'chapter-1',
+      gateStage: FreeVideoGateStage.INITIAL,
+    };
+    const first = await service.createSession('user-id', request);
+    await service.completeDevelopmentSession('user-id', first.sessionId);
+
+    entitlementRows[0].grantedAt = new Date(Date.now() - 3 * 60 * 60 * 1000);
+
+    await expect(
+      service.createSession('user-id', request),
+    ).resolves.toMatchObject({ required: true });
+  });
+
   it('discovers a durable entitlement after late duplicate SSV callbacks', async () => {
     const { service, sessionRows, entitlementRows } = build(false, {
       NODE_ENV: 'production',

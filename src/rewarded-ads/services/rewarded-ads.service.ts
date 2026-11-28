@@ -530,7 +530,12 @@ export class RewardedAdsService implements OnModuleInit {
       const entitlement = await manager
         .getRepository(FreeVideoEntitlement)
         .findOneBy({ userId, contextId, gateStage });
-      if (entitlement) return this.entitlementResponse(entitlement);
+      if (entitlement) {
+        const unlockExpiresAt = this.freeVideoUnlockExpiresAt(entitlement);
+        if (unlockExpiresAt > new Date()) {
+          return this.entitlementResponse(entitlement, unlockExpiresAt);
+        }
+      }
 
       const recoverableSince = new Date(
         Date.now() -
@@ -600,7 +605,10 @@ export class RewardedAdsService implements OnModuleInit {
     };
   }
 
-  private entitlementResponse(entitlement: FreeVideoEntitlement) {
+  private entitlementResponse(
+    entitlement: FreeVideoEntitlement,
+    unlockExpiresAt = this.freeVideoUnlockExpiresAt(entitlement),
+  ) {
     return {
       required: false,
       reason: 'entitlement',
@@ -610,7 +618,20 @@ export class RewardedAdsService implements OnModuleInit {
       contextId: entitlement.contextId,
       gateStage: entitlement.gateStage,
       grantedAt: entitlement.grantedAt,
+      unlockExpiresAt,
     };
+  }
+
+  private freeVideoUnlockExpiresAt(entitlement: FreeVideoEntitlement) {
+    const unlockHours = this.boundedInteger(
+      'REWARDED_FREE_VIDEO_UNLOCK_HOURS',
+      3,
+      1,
+      168,
+    );
+    return new Date(
+      entitlement.grantedAt.getTime() + unlockHours * 60 * 60 * 1000,
+    );
   }
 
   private sessionResponse(session: RewardedAdSession) {
