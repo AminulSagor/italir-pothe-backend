@@ -531,6 +531,9 @@ export class RewardedAdsService implements OnModuleInit {
         .getRepository(FreeVideoEntitlement)
         .findOneBy({ userId, contextId, gateStage });
       if (entitlement) {
+        if (!this.bool('REWARDED_FREE_VIDEO_TIMED_UNLOCK_ENABLED', false)) {
+          return this.entitlementResponse(entitlement);
+        }
         const unlockExpiresAt = this.freeVideoUnlockExpiresAt(entitlement);
         if (unlockExpiresAt > new Date()) {
           return this.entitlementResponse(entitlement, unlockExpiresAt);
@@ -607,7 +610,7 @@ export class RewardedAdsService implements OnModuleInit {
 
   private entitlementResponse(
     entitlement: FreeVideoEntitlement,
-    unlockExpiresAt = this.freeVideoUnlockExpiresAt(entitlement),
+    unlockExpiresAt?: Date,
   ) {
     return {
       required: false,
@@ -618,7 +621,7 @@ export class RewardedAdsService implements OnModuleInit {
       contextId: entitlement.contextId,
       gateStage: entitlement.gateStage,
       grantedAt: entitlement.grantedAt,
-      unlockExpiresAt,
+      ...(unlockExpiresAt ? { unlockExpiresAt } : {}),
     };
   }
 

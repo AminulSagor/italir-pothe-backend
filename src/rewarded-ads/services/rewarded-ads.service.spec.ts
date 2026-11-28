@@ -406,7 +406,10 @@ describe('RewardedAdsService', () => {
   });
 
   it('requires a new free-video ad after the three-hour unlock expires', async () => {
-    const { service, entitlementRows } = build(false, { NODE_ENV: 'test' });
+    const { service, entitlementRows } = build(false, {
+      NODE_ENV: 'test',
+      REWARDED_FREE_VIDEO_TIMED_UNLOCK_ENABLED: 'true',
+    });
     const request = {
       placement: RewardedPlacement.FREE_VIDEO,
       contextId: 'chapter-1',
@@ -420,6 +423,26 @@ describe('RewardedAdsService', () => {
     await expect(
       service.createSession('user-id', request),
     ).resolves.toMatchObject({ required: true });
+  });
+
+  it('keeps free-video unlocks permanent while timed unlocks are disabled', async () => {
+    const { service, entitlementRows } = build(false, { NODE_ENV: 'test' });
+    const request = {
+      placement: RewardedPlacement.FREE_VIDEO,
+      contextId: 'chapter-1',
+      gateStage: FreeVideoGateStage.INITIAL,
+    };
+    const first = await service.createSession('user-id', request);
+    await service.completeDevelopmentSession('user-id', first.sessionId);
+
+    entitlementRows[0].grantedAt = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    await expect(
+      service.createSession('user-id', request),
+    ).resolves.toMatchObject({
+      required: false,
+      reason: 'entitlement',
+    });
   });
 
   it('discovers a durable entitlement after late duplicate SSV callbacks', async () => {
