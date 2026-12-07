@@ -55,6 +55,8 @@ import { AppUpdateModule } from './app-update/app-update.module';
 import { CourseDeviceAccessModule } from './course-device-access/course-device-access.module';
 import { AiConsentModule } from './ai-consent/ai-consent.module';
 import { RewardedAdsModule } from './rewarded-ads/rewarded-ads.module';
+import { ProEntitlementsModule } from './pro-entitlements/pro-entitlements.module';
+import { ClientRuntimeConfigModule } from './client-runtime-config/client-runtime-config.module';
 import { AudioManagementModule } from './audio-management/audio-management.module';
 
 @Module({
@@ -145,6 +147,8 @@ import { AudioManagementModule } from './audio-management/audio-management.modul
     CourseDeviceAccessModule,
     AiConsentModule,
     RewardedAdsModule,
+    ProEntitlementsModule,
+    ClientRuntimeConfigModule,
     AudioManagementModule,
   ],
   controllers: [AppController],

@@ -7,6 +7,8 @@ import {
   Injectable,
   Logger,
   OnModuleInit,
+  Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -19,6 +21,12 @@ import { StoreSubscription } from 'src/billing/google-play-subscriptions/entitie
 import { StorePackageType } from 'src/package-store/types/package-store.type';
 import { UserStoreWallet } from 'src/package-store/entities/user-store-wallet.entity';
 import { User } from 'src/users/entities/user.entity';
+import { ProEntitlementService } from 'src/pro-entitlements/services/pro-entitlement.service';
+import { AppStoreSubscriptionLifecycleService } from 'src/billing/app-store/services/app-store-subscription-lifecycle.service';
+import {
+  ProEntitlementDecision,
+  ProEntitlementState,
+} from 'src/pro-entitlements/types/pro-entitlement.type';
 import { CreateRewardedSessionDto } from '../dto/rewarded-ad.dto';
 import { FreeVideoEntitlement } from '../entities/free-video-entitlement.entity';
 import { RewardedAdSession } from '../entities/rewarded-ad-session.entity';
@@ -49,6 +57,9 @@ export class RewardedAdsService implements OnModuleInit {
     @InjectRepository(CoursePurchaseOrder)
     private readonly courseOrders: Repository<CoursePurchaseOrder>,
     private readonly googlePlaySubscriptions: GooglePlaySubscriptionLifecycleService,
+    private readonly appStoreSubscriptions: AppStoreSubscriptionLifecycleService,
+    @Optional()
+    private readonly proEntitlements?: ProEntitlementService,
   ) {}
 
   onModuleInit() {
@@ -67,17 +78,24 @@ export class RewardedAdsService implements OnModuleInit {
     }
   }
 
-  async getConfiguration(userId: string) {
-    const [isAdFree, state] = await Promise.all([
-      this.isAdFree(userId),
+  async getConfiguration(userId: string, centralizedClientCapable = false) {
+    const [entitlement, state] = await Promise.all([
+      this.resolveAdEntitlement(userId, centralizedClientCapable),
       this.getOrCreateState(userId),
     ]);
+    const isAdFree = this.isAdFreeForClient(entitlement);
     const today = this.today();
     const dailyCount =
       state.dailyBonusDate === today ? state.dailyBonusCount : 0;
     return {
       adsEnabled: this.bool('ADS_ENABLED', true),
       isAdFree,
+      proEntitlement: {
+        enabled: entitlement.decisionEnabled,
+        state: entitlement.decisionEnabled
+          ? entitlement.decision.state
+          : 'unknown',
+      },
       nativeAds: this.nativeAdsConfiguration(),
       intervals: {
         careerModule: this.integer('REWARDED_CAREER_INTERVAL', 3),
@@ -114,8 +132,26 @@ export class RewardedAdsService implements OnModuleInit {
     };
   }
 
-  async createSession(userId: string, dto: CreateRewardedSessionDto) {
-    if (!this.bool('ADS_ENABLED', true) || (await this.isAdFree(userId))) {
+  async createSession(
+    userId: string,
+    dto: CreateRewardedSessionDto,
+    centralizedClientCapable = false,
+  ) {
+    const entitlement = await this.resolveAdEntitlement(
+      userId,
+      centralizedClientCapable,
+    );
+    if (
+      entitlement.decisionEnabled &&
+      entitlement.decision.state === ProEntitlementState.UNKNOWN
+    ) {
+      throw new ServiceUnavailableException({
+        code: 'PRO_ENTITLEMENT_VERIFICATION_UNAVAILABLE',
+        message: 'Pro entitlement could not be verified.',
+      });
+    }
+    const isAdFree = this.isAdFreeForClient(entitlement);
+    if (!this.bool('ADS_ENABLED', true) || isAdFree) {
       return { required: false, reason: 'ad_free' };
     }
 
@@ -163,6 +199,39 @@ export class RewardedAdsService implements OnModuleInit {
     });
     await this.sessions.save(session);
     return this.requiredSession(session, false);
+  }
+
+  async authorizeShow(
+    userId: string,
+    sessionId: string,
+    centralizedClientCapable = false,
+  ) {
+    const session = await this.sessions.findOneBy({ id: sessionId, userId });
+    if (!session) throw new BadRequestException('Rewarded session not found.');
+    if (
+      session.status !== RewardedSessionStatus.PENDING ||
+      session.expiresAt <= new Date() ||
+      session.canceledAt != null
+    ) {
+      return { authorized: false, reason: 'invalid_session' };
+    }
+
+    const entitlement = await this.resolveAdEntitlement(
+      userId,
+      centralizedClientCapable,
+    );
+    if (
+      entitlement.decisionEnabled &&
+      entitlement.decision.state === ProEntitlementState.UNKNOWN
+    ) {
+      return { authorized: false, reason: 'verification_unavailable' };
+    }
+    const isAdFree = this.isAdFreeForClient(entitlement);
+    if (isAdFree) {
+      await this.cancelSession(userId, sessionId);
+      return { authorized: false, reason: 'ad_free' };
+    }
+    return { authorized: true, reason: 'authorized' };
   }
 
   async getSession(userId: string, sessionId: string) {
@@ -385,12 +454,47 @@ export class RewardedAdsService implements OnModuleInit {
     await manager.save(state);
   }
 
-  private async isAdFree(userId: string) {
+  private async resolveAdEntitlement(
+    userId: string,
+    centralizedClientCapable: boolean,
+  ): Promise<{
+    decisionEnabled: boolean;
+    legacyDecisionEnabled: boolean;
+    decision: ProEntitlementDecision;
+    legacyIsAdFree: boolean;
+  }> {
+    const decisionEnabled =
+      this.proEntitlements?.isDecisionEnabledForUser(
+        userId,
+        centralizedClientCapable,
+      ) ?? false;
+    const legacyDecisionEnabled =
+      this.proEntitlements?.isLegacyClientDecisionEnabled() ?? false;
+    const shouldEvaluateCentral =
+      decisionEnabled ||
+      legacyDecisionEnabled ||
+      (this.proEntitlements?.isShadowEnabled() ?? false);
+
+    // Reconcile lapsed Google subscriptions before either resolver reads the
+    // local projection. Provider calls remain bounded by the lifecycle
+    // service's stale-subscription checks.
+    const [googleProviderRefresh, appleProviderRefresh] = await Promise.all([
+      this.googlePlaySubscriptions.refreshLapsedSubscriptionsForUser(
+        userId,
+        30_000,
+        StorePackageType.AD_FREE,
+      ),
+      shouldEvaluateCentral
+        ? this.appStoreSubscriptions.refreshLapsedSubscriptionsForUser(
+            userId,
+            30_000,
+            StorePackageType.AD_FREE,
+          )
+        : Promise.resolve({ candidates: 0, synchronized: 0, failed: 0 }),
+    ]);
+
     // Missed renewal notifications leave a stale expiry; re-check Google
     // Play so an active subscriber is not shown ads.
-    await this.googlePlaySubscriptions.refreshLapsedSubscriptionsForUser(
-      userId,
-    );
     const [course, storeSubscription] = await Promise.all([
       this.courseOrders.exist({
         where: { userId, status: CoursePurchaseStatus.PAID },
@@ -411,7 +515,56 @@ export class RewardedAdsService implements OnModuleInit {
         })
         .getExists(),
     ]);
-    return course || storeSubscription;
+    const legacyIsAdFree = course || storeSubscription;
+    let decision = shouldEvaluateCentral
+      ? await this.proEntitlements!.resolve(userId)
+      : this.proEntitlements?.unknownDecision(false) ?? {
+          enabled: false,
+          state: ProEntitlementState.UNKNOWN,
+          isPro: false,
+          sources: [],
+          validUntil: null,
+          evaluatedAt: new Date(),
+        };
+    // A separately verified course/admin entitlement remains authoritative.
+    // Otherwise, a failed provider refresh cannot safely become INACTIVE.
+    if (
+      googleProviderRefresh.failed + appleProviderRefresh.failed > 0 &&
+      decision.state === ProEntitlementState.INACTIVE
+    ) {
+      decision = this.proEntitlements!.unknownDecision(decisionEnabled);
+    }
+    if (shouldEvaluateCentral) {
+      this.proEntitlements?.recordShadowComparison({
+        userId,
+        legacyIsPro: legacyIsAdFree,
+        centralized: decision,
+      });
+    }
+    return {
+      decisionEnabled,
+      legacyDecisionEnabled,
+      decision,
+      legacyIsAdFree,
+    };
+  }
+
+  private isAdFreeForClient(entitlement: {
+    decisionEnabled: boolean;
+    legacyDecisionEnabled: boolean;
+    decision: ProEntitlementDecision;
+    legacyIsAdFree: boolean;
+  }): boolean {
+    if (entitlement.decisionEnabled) {
+      return entitlement.decision.state !== ProEntitlementState.INACTIVE;
+    }
+    if (
+      entitlement.legacyDecisionEnabled &&
+      entitlement.decision.state !== ProEntitlementState.UNKNOWN
+    ) {
+      return entitlement.decision.state === ProEntitlementState.ACTIVE;
+    }
+    return entitlement.legacyIsAdFree;
   }
 
   private async getOrCreateState(userId: string) {

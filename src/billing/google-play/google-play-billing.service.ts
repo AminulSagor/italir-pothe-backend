@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
+  GoneException,
   Injectable,
   Logger,
   OnModuleInit,
@@ -900,6 +901,17 @@ export class GooglePlayBillingService implements OnModuleInit {
       throw new ConflictException(
         'The Google Play purchase has already been processed.',
       );
+    }
+
+    if (
+      normalized.status === 410 &&
+      this.configService.get<string>('CENTRALIZED_PRO_ENTITLEMENT_ENABLED') ===
+        'true'
+    ) {
+      throw new GoneException({
+        code: 'GOOGLE_PLAY_PURCHASE_NO_LONGER_AVAILABLE',
+        message: 'The Google Play purchase is no longer available to query.',
+      });
     }
 
     throw new BadGatewayException(

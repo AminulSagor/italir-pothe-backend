@@ -271,6 +271,49 @@ export class CourseDeviceAttestationService {
     return counter;
   }
 
+  verifyDevelopmentIosSignature(params: {
+    keyId: string;
+    publicKeyPem: string;
+    signatureBase64: string;
+    clientData: Buffer;
+  }): { publicKeyPem: string } {
+    let publicKey: ReturnType<typeof createPublicKey>;
+    try {
+      publicKey = createPublicKey(params.publicKeyPem);
+    } catch {
+      throw new ForbiddenException('The development iOS device key is invalid.');
+    }
+    if (
+      publicKey.asymmetricKeyType !== 'ec' ||
+      publicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+    ) {
+      throw new ForbiddenException(
+        'The development iOS device key is not a P-256 key.',
+      );
+    }
+
+    const publicKeyDer = publicKey.export({ type: 'spki', format: 'der' });
+    const expectedKeyId = this.base64Url(this.sha256(publicKeyDer));
+    if (!this.safeEqual(Buffer.from(expectedKeyId), Buffer.from(params.keyId))) {
+      throw new ForbiddenException(
+        'The development iOS device key identifier does not match.',
+      );
+    }
+
+    const signature = Buffer.from(params.signatureBase64, 'base64');
+    if (!verifySignature('sha256', params.clientData, publicKey, signature)) {
+      throw new ForbiddenException(
+        'The development iOS device signature is invalid.',
+      );
+    }
+
+    return {
+      publicKeyPem: publicKey
+        .export({ type: 'spki', format: 'pem' })
+        .toString(),
+    };
+  }
+
   private verifyAppleAuthenticatorData(
     authData: Buffer,
     keyId: string | null,

@@ -6,7 +6,9 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -19,6 +21,7 @@ import {
   CreateCoursePurchaseOrderDto,
   MyEnrollmentQueryDto,
   PurchaseHistoryQueryDto,
+  RedeemCourseAppStoreOfferCodeDto,
 } from '../dto/course-commerce.dto';
 import { CourseEnrollment } from '../entities/course-enrollment.entity';
 import { CourseOrderProviderSnapshot } from '../entities/course-order-provider-snapshot.entity';
@@ -51,8 +54,10 @@ import {
 import { StorePackageProviderProduct } from 'src/package-store/entities/store-package-provider-product.entity';
 import { StoreOrderProviderTransaction } from 'src/package-store/entities/store-order-provider-transaction.entity';
 import { GooglePlayBillingService } from 'src/billing/google-play/google-play-billing.service';
+import type { GooglePlaySubscriptionPurchaseV2 } from 'src/billing/types/google-play-billing.type';
+import { GooglePlaySubscriptionNotificationType } from 'src/billing/types/google-play-rtdn.type';
 import { AppStoreBillingService } from 'src/billing/app-store/services/app-store-billing.service';
-import { Environment, Type } from '@apple/app-store-server-library';
+import { Environment, OfferType, Type } from '@apple/app-store-server-library';
 import { InfluencerHubService } from 'src/influencer-hub/services/influencer-hub.service';
 import { CourseDeviceAuthorization } from 'src/course-device-access/entities/course-device-authorization.entity';
 import { CourseDeviceRequest } from 'src/course-device-access/entities/course-device-request.entity';
@@ -65,8 +70,10 @@ import {
   InfluencerCouponAccessType,
   InfluencerCouponProductDomain,
   InfluencerOrderDomain,
+  AppStoreCouponOfferType,
   type InfluencerCheckoutCouponResolution,
 } from 'src/influencer-hub/types/influencer-hub.type';
+import { ProEntitlementRealtimeService } from 'src/pro-entitlements/services/pro-entitlement-realtime.service';
 
 type CalculatedCourseQuote = {
   basePriceEur: string;
@@ -112,7 +119,188 @@ export class CourseCommerceService {
 
     @Inject(FOREX_RATE_PROVIDER)
     private readonly forexRateProvider: ForexRateProvider,
+
+    @Optional()
+    private readonly configService?: ConfigService,
+
+    @Optional()
+    private readonly proEntitlementRealtime?: ProEntitlementRealtimeService,
   ) {}
+
+  async synchronizeGooglePlaySubscriptionFromRtdn(params: {
+    orderId: string;
+    purchaseToken: string;
+    purchase: GooglePlaySubscriptionPurchaseV2;
+    notificationType: GooglePlaySubscriptionNotificationType;
+    eventTime: Date;
+  }): Promise<{
+    userId: string;
+    changed: boolean;
+    ignored: boolean;
+    expiresAt: Date;
+  }> {
+    const lineItems = params.purchase.lineItems ?? [];
+    if (lineItems.length !== 1) {
+      throw new BadRequestException(
+        'Google Play course subscription must contain exactly one line item.',
+      );
+    }
+    const lineItem = lineItems[0];
+    const expiresAt = lineItem.expiryTime
+      ? new Date(lineItem.expiryTime)
+      : new Date(Number.NaN);
+    if (Number.isNaN(expiresAt.getTime())) {
+      throw new BadRequestException(
+        'Google Play course subscription expiry is invalid.',
+      );
+    }
+    const tokenHash = this.googlePlayBillingService.hashPurchaseToken(
+      params.purchaseToken,
+    );
+    const linkedTokenHash = params.purchase.linkedPurchaseToken
+      ? this.googlePlayBillingService.hashPurchaseToken(
+          params.purchase.linkedPurchaseToken,
+        )
+      : null;
+
+    const result = await this.dataSource.transaction(async (manager) => {
+      const order = await manager
+        .getRepository(CoursePurchaseOrder)
+        .createQueryBuilder('purchaseOrder')
+        .setLock('pessimistic_write')
+        .where('purchaseOrder.id = :orderId', { orderId: params.orderId })
+        .getOne();
+      if (!order) throw new NotFoundException('Purchase order not found.');
+      if (!order.courseId) {
+        throw new ConflictException('Course purchase is detached from a course.');
+      }
+
+      const [snapshot, transaction] = await Promise.all([
+        manager.getRepository(CourseOrderProviderSnapshot).findOneBy({
+          orderId: order.id,
+        }),
+        manager.getRepository(CourseOrderProviderTransaction).findOneBy({
+          orderId: order.id,
+        }),
+      ]);
+      if (!snapshot || !transaction) {
+        throw new ConflictException(
+          'Course subscription is missing provider verification records.',
+        );
+      }
+      const rawPreviousTokenHashes =
+        transaction.verificationPayload?.previousPurchaseTokenHashes;
+      const previousTokenHashes = Array.isArray(rawPreviousTokenHashes)
+        ? rawPreviousTokenHashes.filter(
+            (value): value is string => typeof value === 'string',
+          )
+        : [];
+      if (previousTokenHashes.includes(tokenHash)) {
+        return {
+          userId: order.userId,
+          changed: false,
+          ignored: true,
+          expiresAt: order.entitlementExpiresAt ?? expiresAt,
+        };
+      }
+      if (
+        order.paymentProvider !== CoursePaymentProvider.GOOGLE_PLAY ||
+        snapshot.accessType !== CourseAccessType.TIME_LIMITED ||
+        transaction.verificationStatus !==
+          CourseProviderVerificationStatus.VERIFIED ||
+        transaction.verifiedAt == null ||
+        transaction.providerTransactionId == null ||
+        (transaction.tokenHash !== tokenHash &&
+          transaction.tokenHash !== linkedTokenHash)
+      ) {
+        throw new ConflictException(
+          'Course subscription lacks matching verified transaction evidence.',
+        );
+      }
+      const expectedAccountId = createHash('sha256')
+        .update(order.userId)
+        .digest('hex');
+      const accountId =
+        params.purchase.externalAccountIdentifiers?.obfuscatedExternalAccountId
+          ?.trim()
+          .toLowerCase() ?? '';
+      if (
+        lineItem.productId !== snapshot.productId ||
+        (snapshot.basePlanId &&
+          lineItem.offerDetails?.basePlanId !== snapshot.basePlanId) ||
+        accountId !== expectedAccountId
+      ) {
+        throw new BadRequestException(
+          'Google Play course subscription does not match the verified order.',
+        );
+      }
+
+      const state = params.purchase.subscriptionState;
+      const evaluatedAt = new Date();
+      const revoked =
+        params.notificationType ===
+        GooglePlaySubscriptionNotificationType.REVOKED;
+      const suspended =
+        state === 'SUBSCRIPTION_STATE_ON_HOLD' ||
+        state === 'SUBSCRIPTION_STATE_PAUSED' ||
+        state === 'SUBSCRIPTION_STATE_PENDING' ||
+        state === 'SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED';
+      const providerActive =
+        !revoked &&
+        !suspended &&
+        (
+          state === 'SUBSCRIPTION_STATE_ACTIVE' ||
+          state === 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD' ||
+          state === 'SUBSCRIPTION_STATE_CANCELED'
+        ) &&
+        expiresAt.getTime() > evaluatedAt.getTime();
+      const effectiveExpiry = providerActive
+        ? expiresAt
+        : new Date(Math.min(expiresAt.getTime(), params.eventTime.getTime()));
+      const previousExpiry = order.entitlementExpiresAt?.getTime() ?? 0;
+      order.entitlementExpiresAt = effectiveExpiry;
+      await manager.getRepository(CoursePurchaseOrder).save(order);
+
+      transaction.verificationPayload = {
+        ...(transaction.verificationPayload ?? {}),
+        previousPurchaseTokenHashes:
+          transaction.tokenHash && transaction.tokenHash !== tokenHash
+            ? [...new Set([...previousTokenHashes, transaction.tokenHash])]
+            : previousTokenHashes,
+        source: 'google_play_developer_api_subscription_rtdn',
+        subscriptionState: state ?? null,
+        notificationType: params.notificationType,
+        expiryTime: expiresAt.toISOString(),
+        synchronizedAt: params.eventTime.toISOString(),
+      };
+      transaction.tokenHash = tokenHash;
+      if (lineItem.latestSuccessfulOrderId) {
+        transaction.providerTransactionId = lineItem.latestSuccessfulOrderId;
+      }
+      await manager.getRepository(CourseOrderProviderTransaction).save(
+        transaction,
+      );
+      await this.reconcileCourseEnrollmentFromAuthoritativeSources(manager, {
+        userId: order.userId,
+        courseId: order.courseId,
+        evaluatedAt,
+      });
+      return {
+        userId: order.userId,
+        changed: previousExpiry !== effectiveExpiry.getTime(),
+        ignored: false,
+        expiresAt: effectiveExpiry,
+      };
+    });
+
+    if (result.changed && !result.ignored) {
+      this.proEntitlementRealtime?.notifyUser(
+        result.userId,
+        'google_play_course_subscription_changed',
+      );
+    }
+    return result;
+  }
 
   async getQuote(userId: string, courseId: string, query: CourseQuoteQueryDto) {
     const course = await this.getPublishedCourse(courseId);
@@ -159,6 +347,8 @@ export class CourseCommerceService {
           durationDays: providerProduct.durationDays,
           regularProviderProductId: providerProduct.productId,
           regularProviderBasePlanId: providerProduct.basePlanId,
+          providerOfferId: providerProduct.offerId,
+          appStoreOfferType: AppStoreCouponOfferType.OFFER_CODE,
           basePriceEur: course.price ?? '0.00',
         });
 
@@ -202,7 +392,11 @@ export class CourseCommerceService {
               couponResolution?.providerBasePlanId ??
               providerProduct.basePlanId,
             offerId:
-              couponResolution?.providerOfferId ?? providerProduct.offerId,
+              couponResolution?.providerOfferId ??
+              (providerProduct.provider === CoursePaymentProvider.APP_STORE
+                ? null
+                : providerProduct.offerId),
+            offerType: couponResolution?.appStoreOfferType ?? null,
           }
         : null,
       selectedProviderProductId,
@@ -262,7 +456,10 @@ export class CourseCommerceService {
     let providerProduct = regularProviderProduct;
     let checkoutProductId = dto.productId.trim();
     let checkoutBasePlanId = regularProviderProduct.basePlanId;
-    let checkoutOfferId = regularProviderProduct.offerId;
+    let checkoutOfferId =
+      regularProviderProduct.provider === CoursePaymentProvider.APP_STORE
+        ? null
+        : regularProviderProduct.offerId;
     let couponResolution: InfluencerCheckoutCouponResolution | null = null;
 
     const existingEnrollment = await this.enrollmentRepository.findOne({
@@ -337,6 +534,8 @@ export class CourseCommerceService {
           durationDays: regularProviderProduct.durationDays,
           regularProviderProductId: regularProviderProduct.productId,
           regularProviderBasePlanId: regularProviderProduct.basePlanId,
+          providerOfferId: regularProviderProduct.offerId,
+          appStoreOfferType: AppStoreCouponOfferType.OFFER_CODE,
           basePriceEur: course.price ?? '0.00',
         });
 
@@ -349,7 +548,7 @@ export class CourseCommerceService {
       );
 
       checkoutBasePlanId = providerProduct.basePlanId;
-      checkoutOfferId = providerProduct.offerId;
+      checkoutOfferId = couponResolution.providerOfferId;
 
       if (dto.productId.trim() !== checkoutProductId) {
         throw new BadRequestException(
@@ -371,7 +570,10 @@ export class CourseCommerceService {
 
       checkoutProductId = providerProduct.productId;
       checkoutBasePlanId = providerProduct.basePlanId;
-      checkoutOfferId = providerProduct.offerId;
+      checkoutOfferId =
+        providerProduct.provider === CoursePaymentProvider.APP_STORE
+          ? null
+          : providerProduct.offerId;
 
       quote = await this.calculateQuote(course, selectedCurrency);
     }
@@ -1034,6 +1236,16 @@ export class CourseCommerceService {
         order.providerSnapshot.accessType === CourseAccessType.TIME_LIMITED
           ? Type.NON_RENEWING_SUBSCRIPTION
           : Type.NON_CONSUMABLE,
+
+      expectedOfferId:
+        order.couponCodeSnapshot && order.providerSnapshot.offerId
+          ? order.providerSnapshot.offerId
+          : null,
+
+      expectedOfferType:
+        order.couponCodeSnapshot && order.providerSnapshot.offerId
+          ? OfferType.OFFER_CODE
+          : null,
     });
 
     const tokenHash = this.appStoreBillingService.hash(
@@ -1066,6 +1278,127 @@ export class CourseCommerceService {
 
       providerReference: verified.transactionId,
 
+      verifiedExpiresAt:
+        order.providerSnapshot.accessType === CourseAccessType.TIME_LIMITED
+          ? verified.expiresDate
+          : null,
+    });
+  }
+
+  async redeemAppStoreOfferCode(params: {
+    userId: string;
+    dto: RedeemCourseAppStoreOfferCodeDto;
+  }) {
+    const dto = params.dto;
+    let order: CoursePurchaseOrder;
+
+    if (dto.pendingOrderId) {
+      order = await this.getOwnedOrder(params.userId, dto.pendingOrderId);
+      this.assertConfirmableProvider(order, CoursePaymentProvider.APP_STORE);
+    } else {
+      const discovered = await this.appStoreBillingService.verifyTransaction({
+        signedTransactionInfo: dto.signedTransactionInfo,
+        expectedTransactionId: dto.transactionId,
+        expectedProductId: dto.productId,
+        expectedAppAccountToken: null,
+        expectedType: null,
+      });
+
+      if (
+        discovered.decoded.offerType !== OfferType.OFFER_CODE ||
+        !discovered.decoded.offerIdentifier
+      ) {
+        throw new BadRequestException(
+          'The App Store transaction is not an Offer Code redemption.',
+        );
+      }
+
+      const existingTransaction = await this.dataSource
+        .getRepository(CourseOrderProviderTransaction)
+        .findOne({
+          where: {
+            provider: CoursePaymentProvider.APP_STORE,
+            providerTransactionId: discovered.transactionId,
+          },
+          relations: { order: true },
+        });
+
+      if (existingTransaction) {
+        if (existingTransaction.order.userId !== params.userId) {
+          throw new ConflictException({
+            code: 'APP_STORE_PURCHASE_LINKED_TO_ANOTHER_USER',
+            message:
+              'This App Store Offer Code purchase belongs to another application user.',
+          });
+        }
+        return this.completePayment({
+          orderId: existingTransaction.orderId,
+          provider: CoursePaymentProvider.APP_STORE,
+          providerReference: discovered.transactionId,
+        });
+      }
+
+      const redemption =
+        await this.influencerHubService.resolveCourseAppStoreOfferCodeRedemption(
+          {
+            productId: discovered.productId,
+            offerId: discovered.decoded.offerIdentifier,
+          },
+        );
+
+      const created = await this.createOrder(params.userId, {
+        courseId: redemption.courseId,
+        paymentProvider: CoursePaymentProvider.APP_STORE,
+        productId: discovered.productId,
+        currency: CommerceCurrency.EUR,
+        idempotencyKey: randomUUID(),
+        couponCode: redemption.couponCode,
+      });
+
+      order = await this.getOwnedOrder(params.userId, created.id);
+    }
+
+    if (!order.couponCodeSnapshot || !order.providerSnapshot.offerId) {
+      throw new BadRequestException(
+        'This course order is not configured for an App Store Offer Code.',
+      );
+    }
+
+    const expectedType =
+      order.providerSnapshot.accessType === CourseAccessType.TIME_LIMITED
+        ? Type.NON_RENEWING_SUBSCRIPTION
+        : Type.NON_CONSUMABLE;
+
+    const verified = await this.appStoreBillingService.verifyTransaction({
+      signedTransactionInfo: dto.signedTransactionInfo,
+      expectedTransactionId: dto.transactionId,
+      expectedProductId: order.providerSnapshot.productId,
+      expectedAppAccountToken: null,
+      expectedType,
+      expectedOfferId: order.providerSnapshot.offerId,
+      expectedOfferType: OfferType.OFFER_CODE,
+    });
+
+    await this.markProviderTransactionVerified({
+      order,
+      tokenHash: this.appStoreBillingService.hash(
+        verified.originalTransactionId,
+      ),
+      providerTransactionId: verified.transactionId,
+      environment:
+        verified.environment === Environment.PRODUCTION
+          ? CourseProviderEnvironment.PRODUCTION
+          : CourseProviderEnvironment.SANDBOX,
+      payload: {
+        source: 'app_store_offer_code_redemption',
+        ...verified.sanitizedPayload,
+      },
+    });
+
+    return this.completePayment({
+      orderId: order.id,
+      provider: CoursePaymentProvider.APP_STORE,
+      providerReference: verified.transactionId,
       verifiedExpiresAt:
         order.providerSnapshot.accessType === CourseAccessType.TIME_LIMITED
           ? verified.expiresDate
@@ -1790,7 +2123,7 @@ export class CourseCommerceService {
     providerReference: string;
     verifiedExpiresAt?: Date | null;
   }) {
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const orderRepository = manager.getRepository(CoursePurchaseOrder);
 
       const attemptRepository = manager.getRepository(CoursePaymentAttempt);
@@ -1990,26 +2323,42 @@ export class CourseCommerceService {
       order.entitlementExpiresAt = calculatedExpiresAt;
       await orderRepository.save(order);
 
+      const strictAccessTypeEnabled =
+        this.configService?.get<string>(
+          'STRICT_COURSE_ENTITLEMENT_ACCESS_TYPE_ENABLED',
+        ) === 'true';
+      const hasAuthoritativeLifetimeAccess = strictAccessTypeEnabled
+        ? await this.hasAuthoritativeLifetimeAccess(manager, {
+            userId: order.userId,
+            courseId,
+          })
+        : enrollment?.accessType === CourseAccessType.LIFETIME ||
+          accessType === CourseAccessType.LIFETIME;
+
       if (!enrollment) {
         enrollment = enrollmentRepository.create({
           userId: order.userId,
           courseId,
           orderId: order.id,
           status: CourseEnrollmentStatus.ACTIVE,
-          accessType,
+          accessType: hasAuthoritativeLifetimeAccess
+            ? CourseAccessType.LIFETIME
+            : accessType,
           enrolledAt: now,
-          expiresAt: calculatedExpiresAt,
+          expiresAt: hasAuthoritativeLifetimeAccess
+            ? null
+            : calculatedExpiresAt,
           refundedAt: null,
           lastAccessedAt: null,
         });
       } else {
         enrollment.orderId = order.id;
         enrollment.status = CourseEnrollmentStatus.ACTIVE;
-        if (enrollment.accessType !== CourseAccessType.LIFETIME) {
+        if (!hasAuthoritativeLifetimeAccess) {
           enrollment.accessType = accessType;
           enrollment.expiresAt = calculatedExpiresAt;
         }
-        if (accessType === CourseAccessType.LIFETIME) {
+        if (hasAuthoritativeLifetimeAccess) {
           enrollment.accessType = CourseAccessType.LIFETIME;
           enrollment.expiresAt = null;
         }
@@ -2046,6 +2395,27 @@ export class CourseCommerceService {
         },
       };
     });
+    if (this.proEntitlementRealtime?.isEnabled()) {
+      try {
+        const changedOrder = await this.purchaseOrderRepository.findOne({
+          where: { id: params.orderId },
+          select: { userId: true },
+        });
+        if (changedOrder) {
+          this.proEntitlementRealtime.notifyUser(
+            changedOrder.userId,
+            'course_purchase_changed',
+          );
+        }
+      } catch (error) {
+        this.logger.debug(
+          `Could not resolve course entitlement notification recipient: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    return result;
   }
 
   private async resetDeviceBindingsForFreshPurchase(
@@ -2074,6 +2444,125 @@ export class CourseCommerceService {
         accessTokenExpiresAt: null,
       },
     );
+  }
+
+  private async hasAuthoritativeLifetimeAccess(
+    manager: EntityManager,
+    params: { userId: string; courseId: string },
+  ): Promise<boolean> {
+    const paidLifetimeOrder = await manager
+      .getRepository(CoursePurchaseOrder)
+      .createQueryBuilder('purchaseOrder')
+      .innerJoin('purchaseOrder.providerSnapshot', 'providerSnapshot')
+      .innerJoin('purchaseOrder.providerTransaction', 'providerTransaction')
+      .where('purchaseOrder.userId = :userId', { userId: params.userId })
+      .andWhere('purchaseOrder.courseId = :courseId', {
+        courseId: params.courseId,
+      })
+      .andWhere('purchaseOrder.status = :status', {
+        status: CoursePurchaseStatus.PAID,
+      })
+      .andWhere('purchaseOrder.refundedAt IS NULL')
+      .andWhere('providerTransaction.verificationStatus = :verifiedStatus', {
+        verifiedStatus: CourseProviderVerificationStatus.VERIFIED,
+      })
+      .andWhere('providerTransaction.verifiedAt IS NOT NULL')
+      .andWhere('providerSnapshot.accessType = :accessType', {
+        accessType: CourseAccessType.LIFETIME,
+      })
+      .andWhere('purchaseOrder.entitlementExpiresAt IS NULL')
+      .getExists();
+    if (paidLifetimeOrder) return true;
+
+    const rows = await manager.query<Array<{ exists: boolean }>>(
+      `SELECT EXISTS (
+         SELECT 1
+           FROM "admin_course_access_grants" grant
+          WHERE grant."userId" = $1
+            AND grant."courseId" = $2
+            AND grant.status = 'active'
+            AND grant."revokedAt" IS NULL
+            AND grant."accessType" = $3
+            AND grant."expiresAt" IS NULL
+       ) AS exists`,
+      [params.userId, params.courseId, CourseAccessType.LIFETIME],
+    );
+    return rows[0]?.exists === true;
+  }
+
+  private async reconcileCourseEnrollmentFromAuthoritativeSources(
+    manager: EntityManager,
+    params: { userId: string; courseId: string; evaluatedAt: Date },
+  ): Promise<void> {
+    const enrollment = await manager.getRepository(CourseEnrollment).findOne({
+      where: { userId: params.userId, courseId: params.courseId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!enrollment) return;
+
+    const rows = await manager.query<
+      Array<{ hasLifetime: boolean; validUntil: Date | string | null }>
+    >(
+      `WITH valid_sources AS (
+         SELECT snapshot."accessType" AS "accessType",
+                purchase."entitlementExpiresAt" AS "expiresAt"
+           FROM "course_purchase_orders" purchase
+           JOIN "course_order_provider_snapshots" snapshot
+             ON snapshot."orderId" = purchase.id
+           JOIN "course_order_provider_transactions" provider_transaction
+             ON provider_transaction."orderId" = purchase.id
+          WHERE purchase."userId" = $1
+            AND purchase."courseId" = $2
+            AND purchase.status = $3
+            AND purchase."refundedAt" IS NULL
+            AND provider_transaction."verificationStatus" = $4
+            AND provider_transaction."verifiedAt" IS NOT NULL
+            AND (
+              (snapshot."accessType" = $5 AND purchase."entitlementExpiresAt" IS NULL)
+              OR
+              (snapshot."accessType" = $6 AND purchase."entitlementExpiresAt" > $7)
+            )
+         UNION ALL
+         SELECT grant."accessType", grant."expiresAt"
+           FROM "admin_course_access_grants" grant
+          WHERE grant."userId" = $1
+            AND grant."courseId" = $2
+            AND grant.status = 'active'
+            AND grant."revokedAt" IS NULL
+            AND (
+              (grant."accessType" = $5 AND grant."expiresAt" IS NULL)
+              OR
+              (grant."accessType" = $6 AND grant."expiresAt" > $7)
+            )
+       )
+       SELECT COALESCE(BOOL_OR("accessType" = $5), false) AS "hasLifetime",
+              MAX("expiresAt") AS "validUntil"
+         FROM valid_sources`,
+      [
+        params.userId,
+        params.courseId,
+        CoursePurchaseStatus.PAID,
+        CourseProviderVerificationStatus.VERIFIED,
+        CourseAccessType.LIFETIME,
+        CourseAccessType.TIME_LIMITED,
+        params.evaluatedAt,
+      ],
+    );
+    const source = rows[0];
+    if (source?.hasLifetime) {
+      enrollment.status = CourseEnrollmentStatus.ACTIVE;
+      enrollment.accessType = CourseAccessType.LIFETIME;
+      enrollment.expiresAt = null;
+    } else if (source?.validUntil) {
+      enrollment.status = CourseEnrollmentStatus.ACTIVE;
+      enrollment.accessType = CourseAccessType.TIME_LIMITED;
+      enrollment.expiresAt = new Date(source.validUntil);
+    } else {
+      enrollment.status = CourseEnrollmentStatus.EXPIRED;
+      enrollment.accessType = CourseAccessType.TIME_LIMITED;
+      enrollment.expiresAt = params.evaluatedAt;
+    }
+    await manager.getRepository(CourseEnrollment).save(enrollment);
   }
 
   private async buildCourseQuoteFromInfluencerResolution(

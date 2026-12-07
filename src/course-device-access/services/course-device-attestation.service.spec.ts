@@ -5,7 +5,7 @@ import {
   generateKeyPairSync,
   sign as createSignature,
 } from 'node:crypto';
-import { encode } from 'cbor';
+import { encodeAsync } from 'cbor';
 
 import { CourseDeviceAuthorization } from '../entities/course-device-authorization.entity';
 import { CourseDeviceAttestationService } from './course-device-attestation.service';
@@ -21,7 +21,7 @@ describe('CourseDeviceAttestationService Apple assertions', () => {
     }),
   } as unknown as ConfigService;
 
-  function assertionFixture(signNonce: boolean) {
+  async function assertionFixture(signNonce: boolean) {
     const { privateKey, publicKey } = generateKeyPairSync('ec', {
       namedCurve: 'prime256v1',
     });
@@ -52,23 +52,24 @@ describe('CourseDeviceAttestationService Apple assertions', () => {
 
     return {
       authorization,
-      assertionBase64: encode({ signature, authenticatorData }).toString(
-        'base64',
-      ),
+      assertionBase64: (
+        await encodeAsync({ signature, authenticatorData })
+      ).toString('base64'),
       clientData,
     };
   }
 
-  it('verifies the Apple signature against the hashed assertion nonce', () => {
+  it('verifies the Apple signature against the hashed assertion nonce', async () => {
     const service = new CourseDeviceAttestationService(config);
 
-    expect(service.verifyAppleAssertion(assertionFixture(true))).toBe(1);
+    expect(service.verifyAppleAssertion(await assertionFixture(true))).toBe(1);
   });
 
-  it('rejects a signature made over the unhashed concatenation', () => {
+  it('rejects a signature made over the unhashed concatenation', async () => {
     const service = new CourseDeviceAttestationService(config);
+    const fixture = await assertionFixture(false);
 
-    expect(() => service.verifyAppleAssertion(assertionFixture(false))).toThrow(
+    expect(() => service.verifyAppleAssertion(fixture)).toThrow(
       ForbiddenException,
     );
   });

@@ -3,11 +3,12 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, createPublicKey, randomBytes } from 'crypto';
 import { DataSource, Repository } from 'typeorm';
 import { Cron } from '@nestjs/schedule';
 import { LessThan } from 'typeorm';
@@ -46,6 +47,8 @@ export interface CourseDeviceAccessRequirement {
 
 @Injectable()
 export class CourseDeviceAccessService {
+  private readonly logger = new Logger(CourseDeviceAccessService.name);
+
   constructor(
     private readonly dataSource: DataSource,
     private readonly attestation: CourseDeviceAttestationService,
@@ -69,10 +72,19 @@ export class CourseDeviceAccessService {
     });
   }
 
+  getIosAppAttestConfiguration() {
+    return {
+      schemaVersion: 1,
+      platform: 'ios',
+      appAttestEnabled: this.iosAppAttestEnabled,
+    };
+  }
+
   async createChallenge(
     userId: string,
     courseId: string,
     dto: CreateCourseDeviceChallengeDto,
+    diagnosticId?: string,
   ) {
     const course = await this.courseRepository.findOne({
       where: { id: courseId, status: CourseStatus.PUBLISHED },
@@ -97,6 +109,10 @@ export class CourseDeviceAccessService {
 
     const deviceKeyId = dto.deviceKeyId.trim();
     const deviceLabel = dto.deviceLabel.trim();
+    const appAttestRequired =
+      dto.platform === CourseDevicePlatform.IOS
+        ? this.iosAppAttestEnabled
+        : undefined;
     const challenge = randomBytes(32).toString('base64url');
     const entity = this.challengeRepository.create({
       userId,
@@ -118,6 +134,7 @@ export class CourseDeviceAccessService {
         challenge,
         courseId,
         deviceKeyId,
+        appAttestRequired,
       }),
       'utf8',
     );
@@ -127,12 +144,20 @@ export class CourseDeviceAccessService {
     const known = await this.authorizationRepository.findOne({
       where: { userId, deviceKeyId },
     });
+    this.diagnosticLog(
+      diagnosticId,
+      `event=challenge_created userFingerprint=${this.fingerprint(userId)} ` +
+        `courseFingerprint=${this.fingerprint(courseId)} ` +
+        `receivedDeviceKeyFingerprint=${this.deviceKeyFingerprint(deviceKeyId)} ` +
+        `knownDeviceKey=${Boolean(known)} requiresAttestation=${!known}`,
+    );
 
     return {
       challengeId: entity.id,
       clientDataBase64: entity.clientDataBase64,
       expiresAt: entity.expiresAt,
       requiresAttestation: !known,
+      appAttestRequired,
       enforcementEnabled: true,
     };
   }
@@ -141,6 +166,7 @@ export class CourseDeviceAccessService {
     userId: string,
     courseId: string,
     dto: VerifyCourseDeviceDto,
+    diagnosticId?: string,
   ) {
     if (!this.enforcementEnabled) {
       return {
@@ -172,10 +198,28 @@ export class CourseDeviceAccessService {
         where: { id: dto.challengeId, userId, courseId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!challenge || challenge.deviceKeyId !== dto.deviceKeyId.trim()) {
+      const receivedDeviceKeyId = dto.deviceKeyId.trim();
+      this.diagnosticLog(
+        diagnosticId,
+        `event=verification_started userFingerprint=${this.fingerprint(userId)} ` +
+          `courseFingerprint=${this.fingerprint(courseId)} ` +
+          `receivedDeviceKeyFingerprint=${this.deviceKeyFingerprint(receivedDeviceKeyId)} ` +
+          `challengeFound=${Boolean(challenge)}`,
+      );
+      if (!challenge || challenge.deviceKeyId !== receivedDeviceKeyId) {
+        this.diagnosticLog(
+          diagnosticId,
+          `event=verification_rejected reason=challenge_missing_or_device_key_mismatch ` +
+            `challengeDeviceKeyFingerprint=${challenge ? this.deviceKeyFingerprint(challenge.deviceKeyId) : 'missing'} ` +
+            `receivedDeviceKeyFingerprint=${this.deviceKeyFingerprint(receivedDeviceKeyId)}`,
+        );
         throw new ForbiddenException('The device challenge is invalid.');
       }
       if (challenge.consumedAt || challenge.expiresAt <= new Date()) {
+        this.diagnosticLog(
+          diagnosticId,
+          'event=verification_rejected reason=challenge_expired_or_consumed',
+        );
         throw new ForbiddenException(
           'The device challenge has expired or was already used.',
         );
@@ -184,6 +228,7 @@ export class CourseDeviceAccessService {
       await challengeRepository.save(challenge);
 
       const clientData = Buffer.from(challenge.clientDataBase64, 'base64');
+      const appAttestRequired = this.challengeRequiresAppAttest(clientData);
       let authorization = await authorizationRepository.findOne({
         where: { userId, courseId, deviceKeyId: challenge.deviceKeyId },
         lock: { mode: 'pessimistic_write' },
@@ -203,6 +248,10 @@ export class CourseDeviceAccessService {
         .andWhere('authorization.userId <> :userId', { userId })
         .getOne();
       if (otherUserKey) {
+        this.diagnosticLog(
+          diagnosticId,
+          'event=verification_rejected reason=device_key_associated_with_another_account',
+        );
         throw new ForbiddenException(
           'This attested device key is already associated with another account.',
         );
@@ -224,7 +273,31 @@ export class CourseDeviceAccessService {
           signatureBase64: dto.signatureBase64,
           clientData,
         });
+        if (this.diagnosticsActive(diagnosticId)) {
+          const proofPublicKeyFingerprint = this.publicKeyFingerprint(
+            verified.publicKeyPem,
+          );
+          const receivedDeviceKeyFingerprint = this.deviceKeyFingerprint(
+            challenge.deviceKeyId,
+          );
+          this.diagnosticLog(
+            diagnosticId,
+            `event=proof_identity_compared ` +
+              `receivedDeviceKeyFingerprint=${receivedDeviceKeyFingerprint} ` +
+              `proofPublicKeyFingerprint=${proofPublicKeyFingerprint} ` +
+              `match=${
+                receivedDeviceKeyFingerprint === proofPublicKeyFingerprint
+              }`,
+          );
+        }
         if (knownDeviceKey) {
+          this.diagnosticLog(
+            diagnosticId,
+            `event=public_key_compared match=${
+              this.hash(knownDeviceKey.publicKeyPem) ===
+              this.hash(verified.publicKeyPem)
+            } deviceKeyFingerprint=${this.deviceKeyFingerprint(challenge.deviceKeyId)}`,
+          );
           this.assertSamePublicKey(
             knownDeviceKey.publicKeyPem,
             verified.publicKeyPem,
@@ -246,7 +319,7 @@ export class CourseDeviceAccessService {
             lastVerifiedAt: new Date(),
           });
         }
-      } else {
+      } else if (appAttestRequired) {
         if (!authorization && !knownDeviceKey) {
           if (!dto.attestationToken) {
             throw new BadRequestException(
@@ -306,6 +379,45 @@ export class CourseDeviceAccessService {
             });
           }
         }
+      } else {
+        if (this.iosAppAttestEnabled) {
+          throw new ForbiddenException(
+            'The iOS App Attest alternative verification flow is disabled.',
+          );
+        }
+        if (!dto.publicKeyPem || !dto.signatureBase64) {
+          throw new BadRequestException(
+            'A development iOS public key and signature are required.',
+          );
+        }
+        const verified = this.attestation.verifyDevelopmentIosSignature({
+          keyId: challenge.deviceKeyId,
+          publicKeyPem: dto.publicKeyPem,
+          signatureBase64: dto.signatureBase64,
+          clientData,
+        });
+        if (knownDeviceKey) {
+          this.assertSamePublicKey(
+            knownDeviceKey.publicKeyPem,
+            verified.publicKeyPem,
+          );
+        }
+        if (!authorization) {
+          authorization = authorizationRepository.create({
+            userId,
+            courseId,
+            deviceKeyId: challenge.deviceKeyId,
+            deviceLabel: challenge.deviceLabel,
+            platform: challenge.platform,
+            status: CourseDeviceAuthorizationStatus.CANDIDATE,
+            publicKeyPem: verified.publicKeyPem,
+            attestationReceipt: null,
+            assertionCounter: 0,
+            activatedAt: null,
+            revokedAt: null,
+            lastVerifiedAt: new Date(),
+          });
+        }
       }
 
       authorization.deviceLabel = challenge.deviceLabel;
@@ -324,7 +436,23 @@ export class CourseDeviceAccessService {
       const currentIsActive = active.some(
         (item) => item.id === authorization.id,
       );
+      this.diagnosticLog(
+        diagnosticId,
+        `event=authorization_compared ` +
+          `receivedDeviceKeyFingerprint=${this.deviceKeyFingerprint(challenge.deviceKeyId)} ` +
+          `activeDeviceKeyFingerprints=${
+            active.length
+              ? active
+                  .map((item) => this.deviceKeyFingerprint(item.deviceKeyId))
+                  .join(',')
+              : 'none'
+          } currentAuthorizationIsActive=${currentIsActive}`,
+      );
       if (currentIsActive) {
+        this.diagnosticLog(
+          diagnosticId,
+          'event=verification_authorized reason=received_device_key_is_active',
+        );
         return this.createAuthorizedSession(
           authorization,
           authorizationRepository,
@@ -332,6 +460,10 @@ export class CourseDeviceAccessService {
       }
 
       if (active.length === 0) {
+        this.diagnosticLog(
+          diagnosticId,
+          'event=verification_authorized reason=no_existing_active_device',
+        );
         authorization.status = CourseDeviceAuthorizationStatus.ACTIVE;
         authorization.activatedAt = new Date();
         authorization.revokedAt = null;
@@ -350,6 +482,14 @@ export class CourseDeviceAccessService {
           status: CourseDeviceRequestStatus.PENDING,
         },
       });
+
+      this.diagnosticLog(
+        diagnosticId,
+        `event=verification_rejected reason=device_limit_reached ` +
+          `activeDeviceKeyFingerprint=${this.deviceKeyFingerprint(active[0].deviceKeyId)} ` +
+          `receivedDeviceKeyFingerprint=${this.deviceKeyFingerprint(challenge.deviceKeyId)} ` +
+          `requestPending=${Boolean(pending)}`,
+      );
 
       return {
         authorized: false,
@@ -685,9 +825,62 @@ export class CourseDeviceAccessService {
     return createHash('sha256').update(value).digest('base64url');
   }
 
+  private fingerprint(value: string): string {
+    return createHash('sha256').update(value).digest('hex').slice(0, 16);
+  }
+
+  private deviceKeyFingerprint(deviceKeyId: string): string {
+    return deviceKeyId.trim().slice(0, 16);
+  }
+
+  private publicKeyFingerprint(publicKeyPem: string): string {
+    try {
+      const key = createPublicKey(publicKeyPem);
+      const der = key.export({ type: 'spki', format: 'der' });
+      return createHash('sha256').update(der).digest('base64url').slice(0, 16);
+    } catch {
+      return 'invalid';
+    }
+  }
+
+  private diagnosticLog(diagnosticId: string | undefined, message: string) {
+    if (!this.diagnosticsActive(diagnosticId)) return;
+    this.logger.debug(`[CourseDeviceDiag] flow=${diagnosticId} ${message}`);
+  }
+
+  private diagnosticsActive(diagnosticId?: string): diagnosticId is string {
+    return this.diagnosticsEnabled && Boolean(diagnosticId);
+  }
+
   private get enforcementEnabled(): boolean {
     return (
       this.config.get<string>('COURSE_DEVICE_ENFORCEMENT_ENABLED') === 'true'
+    );
+  }
+
+  private get diagnosticsEnabled(): boolean {
+    return (
+      this.config.get<string>('COURSE_DEVICE_DIAGNOSTICS_ENABLED') === 'true'
+    );
+  }
+
+  private challengeRequiresAppAttest(clientData: Buffer): boolean {
+    try {
+      const value = JSON.parse(clientData.toString('utf8')) as {
+        appAttestRequired?: unknown;
+      };
+      return value.appAttestRequired !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  private get iosAppAttestEnabled(): boolean {
+    return (
+      this.config
+        .get<string>('IOS_APP_ATTEST_ENABLED')
+        ?.trim()
+        .toLowerCase() !== 'false'
     );
   }
 }

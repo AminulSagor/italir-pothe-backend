@@ -19,6 +19,7 @@ import { GooglePlayRtdnCipherService } from './services/google-play-rtdn-cipher.
 import { GooglePlayRtdnIngestionService } from './services/google-play-rtdn-ingestion.service';
 import { GooglePlayRtdnProcessorService } from './services/google-play-rtdn-processor.service';
 import { GooglePlaySubscriptionsModule } from '../google-play-subscriptions/google-play-subscriptions.module';
+import { ProEntitlementsModule } from 'src/pro-entitlements/pro-entitlements.module';
 
 @Module({
   imports: [
@@ -27,6 +28,8 @@ import { GooglePlaySubscriptionsModule } from '../google-play-subscriptions/goog
     GooglePlayBillingModule,
 
     GooglePlaySubscriptionsModule,
+
+    ProEntitlementsModule,
 
     CourseCommerceModule,
 

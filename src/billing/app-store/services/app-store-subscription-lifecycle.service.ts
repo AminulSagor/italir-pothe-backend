@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -69,8 +70,18 @@ export interface AppStoreSubscriptionSyncResult {
   subscription: StoreSubscription | null;
 }
 
+export interface AppStoreLapsedSubscriptionRefreshResult {
+  candidates: number;
+  synchronized: number;
+  failed: number;
+}
+
 @Injectable()
 export class AppStoreSubscriptionLifecycleService {
+  private readonly logger = new Logger(
+    AppStoreSubscriptionLifecycleService.name,
+  );
+
   constructor(
     @InjectRepository(StoreSubscription)
     private readonly subscriptionRepository: Repository<StoreSubscription>,
@@ -176,6 +187,111 @@ export class AppStoreSubscriptionLifecycleService {
       initialOrderId: params.initialOrderId,
       expectedUserId: params.userId,
     });
+  }
+
+  async refreshLapsedSubscriptionsForUser(
+    userId: string,
+    minIntervalMs = 30_000,
+    packageType?: StorePackageType,
+  ): Promise<AppStoreLapsedSubscriptionRefreshResult> {
+    const now = new Date();
+    const query = this.subscriptionRepository
+      .createQueryBuilder('subscription')
+      .where('subscription.userId = :userId', { userId })
+      .andWhere('subscription.provider = :provider', {
+        provider: StorePaymentProvider.APP_STORE,
+      })
+      .andWhere('subscription.expiresAt <= :now', { now })
+      .andWhere('subscription.lastSyncedAt < :staleBefore', {
+        staleBefore: new Date(now.getTime() - minIntervalMs),
+      })
+      .andWhere('subscription.status IN (:...statuses)', {
+        statuses: [
+          StoreSubscriptionStatus.ACTIVE,
+          StoreSubscriptionStatus.IN_GRACE_PERIOD,
+          StoreSubscriptionStatus.ON_HOLD,
+          StoreSubscriptionStatus.CANCELED,
+          StoreSubscriptionStatus.PENDING,
+          StoreSubscriptionStatus.UNKNOWN,
+        ],
+      })
+      .take(5);
+    if (packageType) {
+      query
+        .innerJoin(
+          StoreOrderPackageSnapshot,
+          'packageSnapshot',
+          'packageSnapshot.orderId = subscription.initialOrderId',
+        )
+        .andWhere('packageSnapshot.packageType = :packageType', {
+          packageType,
+        });
+    }
+    const lapsed = await query.getMany();
+
+    let synchronized = 0;
+    let failed = 0;
+    for (const subscription of lapsed) {
+      try {
+        const originalTransactionId = this.payloadCipherService.decryptText({
+          ciphertext: subscription.tokenCiphertext,
+          iv: subscription.tokenIv,
+          authTag: subscription.tokenAuthTag,
+        });
+        const authoritative =
+          await this.appStoreBillingService.getCurrentSubscriptionState({
+            originalTransactionId,
+            environment: subscription.environment,
+          });
+        const projection = this.authoritativeRefreshProjection(
+          authoritative.status,
+        );
+        await this.syncSubscription({
+          transaction: authoritative.transaction,
+          renewalInfo: authoritative.renewalInfo,
+          notificationType: projection.notificationType,
+          subtype: projection.subtype,
+          appleStatus: authoritative.status,
+          eventTime: new Date(),
+          notificationEventId: null,
+          initialOrderId: subscription.initialOrderId,
+          expectedUserId: subscription.userId,
+        });
+        synchronized += 1;
+      } catch (error) {
+        failed += 1;
+        this.logger.warn(
+          `Lapsed App Store subscription refresh failed for ${subscription.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    return { candidates: lapsed.length, synchronized, failed };
+  }
+
+  private authoritativeRefreshProjection(appleStatus: number | null): {
+    notificationType: string;
+    subtype: string | null;
+  } {
+    switch (appleStatus) {
+      case 2:
+        return { notificationType: NotificationTypeV2.EXPIRED, subtype: null };
+      case 3:
+        return {
+          notificationType: NotificationTypeV2.DID_FAIL_TO_RENEW,
+          subtype: Subtype.BILLING_RETRY,
+        };
+      case 4:
+        return {
+          notificationType: NotificationTypeV2.DID_FAIL_TO_RENEW,
+          subtype: Subtype.GRACE_PERIOD,
+        };
+      case 5:
+        return { notificationType: NotificationTypeV2.REVOKE, subtype: null };
+      default:
+        return { notificationType: NotificationTypeV2.DID_RENEW, subtype: null };
+    }
   }
 
   private async syncSubscription(params: {

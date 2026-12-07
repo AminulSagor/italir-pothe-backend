@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -133,6 +134,7 @@ import {
   SocialAuthProvider,
   UserSocialAccount,
 } from 'src/auth/entities/user-social-account.entity';
+import { ProEntitlementRealtimeService } from 'src/pro-entitlements/services/pro-entitlement-realtime.service';
 
 interface AppliedPackageCoupon {
   code: string | null;
@@ -263,6 +265,9 @@ export class PackageStoreService {
     private readonly walletService: StoreWalletService,
     private readonly googlePlayBillingService: GooglePlayBillingService,
     private readonly influencerHubService: InfluencerHubService,
+
+    @Optional()
+    private readonly proEntitlementRealtime?: ProEntitlementRealtimeService,
   ) {}
 
   private readonly logger = new Logger(PackageStoreService.name);
@@ -2158,6 +2163,10 @@ export class PackageStoreService {
             eventTime: new Date(),
           },
         );
+      this.proEntitlementRealtime?.notifyUser(
+        order.userId,
+        'store_subscription_changed',
+      );
 
       const refreshedBalances = await this.walletService.getBalances(
         order.userId,
@@ -2383,6 +2392,10 @@ export class PackageStoreService {
             transaction: verified.decoded,
           },
         );
+      this.proEntitlementRealtime?.notifyUser(
+        order.userId,
+        'store_subscription_changed',
+      );
 
       return {
         ...completion,

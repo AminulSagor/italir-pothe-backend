@@ -21,6 +21,7 @@ import { AppStoreNotificationController } from './controllers/app-store-notifica
 
 import { AppStoreServerNotificationEvent } from './entities/app-store-server-notification-event.entity';
 import { AppStoreNotificationService } from './services/app-store-notification.service';
+import { ProEntitlementsModule } from 'src/pro-entitlements/pro-entitlements.module';
 
 @Module({
   imports: [
@@ -29,6 +30,8 @@ import { AppStoreNotificationService } from './services/app-store-notification.s
     CourseCommerceModule,
 
     PackageStoreModule,
+
+    ProEntitlementsModule,
 
     TypeOrmModule.forFeature([
       AppStoreServerNotificationEvent,

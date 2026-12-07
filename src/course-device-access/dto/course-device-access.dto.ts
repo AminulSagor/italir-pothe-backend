@@ -44,13 +44,21 @@ export class VerifyCourseDeviceDto {
   @MaxLength(8000)
   publicKeyPem?: string;
 
-  @ValidateIf((value: VerifyCourseDeviceDto) => !value.assertionBase64)
+  @ValidateIf(
+    (value: VerifyCourseDeviceDto) =>
+      value.attestationToken !== undefined ||
+      (!value.assertionBase64 && !value.signatureBase64),
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(20000)
   attestationToken?: string;
 
-  @ValidateIf((value: VerifyCourseDeviceDto) => !value.attestationToken)
+  @ValidateIf(
+    (value: VerifyCourseDeviceDto) =>
+      value.assertionBase64 !== undefined ||
+      (!value.attestationToken && !value.signatureBase64),
+  )
   @IsBase64()
   @MaxLength(20000)
   assertionBase64?: string;

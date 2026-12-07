@@ -219,7 +219,11 @@ describe('RewardedAdsService', () => {
       states as never,
       { exist: jest.fn(async () => storePurchase) } as never,
       {
-        refreshLapsedSubscriptionsForUser: jest.fn(async () => undefined),
+        refreshLapsedSubscriptionsForUser: jest.fn(async () => ({
+          candidates: 0,
+          synchronized: 0,
+          failed: 0,
+        })),
       } as never,
     );
     return { service, state, sessionRows, entitlementRows };

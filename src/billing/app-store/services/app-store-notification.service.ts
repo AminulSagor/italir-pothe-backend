@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 
 import { ConfigService } from '@nestjs/config';
@@ -75,6 +76,7 @@ import { AppStoreBillingService } from './app-store-billing.service';
 import { AppStorePayloadCipherService } from './app-store-payload-cipher.service';
 
 import { AppStoreSubscriptionLifecycleService } from './app-store-subscription-lifecycle.service';
+import { ProEntitlementRealtimeService } from 'src/pro-entitlements/services/pro-entitlement-realtime.service';
 
 type OneTimeOrderMatch =
   | {
@@ -125,6 +127,9 @@ export class AppStoreNotificationService {
     private readonly packageStoreService: PackageStoreService,
 
     private readonly walletService: StoreWalletService,
+
+    @Optional()
+    private readonly proEntitlementRealtime?: ProEntitlementRealtimeService,
   ) {
     const configured = Number(
       this.configService.get<string>('APP_STORE_NOTIFICATION_MAX_ATTEMPTS'),
@@ -469,6 +474,12 @@ export class AppStoreNotificationService {
 
           notificationEventId,
         });
+      if (lifecycle.subscription && !lifecycle.ignored) {
+        this.proEntitlementRealtime?.notifyUser(
+          lifecycle.subscription.userId,
+          'app_store_subscription_changed',
+        );
+      }
 
       return {
         action: 'subscription_lifecycle_synchronized',
@@ -714,7 +725,7 @@ export class AppStoreNotificationService {
     }
 
     if (match.domain === 'course') {
-      return this.revokeCourseOrder({
+      const result = await this.revokeCourseOrder({
         orderId: match.orderId,
 
         eventTime: params.eventTime,
@@ -729,9 +740,14 @@ export class AppStoreNotificationService {
           'App Store transactionId',
         ),
       });
+      this.proEntitlementRealtime?.notifyUser(
+        match.userId,
+        'app_store_course_purchase_changed',
+      );
+      return result;
     }
 
-    return this.revokePackageOrder({
+    const result = await this.revokePackageOrder({
       orderId: match.orderId,
 
       eventTime: params.eventTime,
@@ -744,6 +760,11 @@ export class AppStoreNotificationService {
         'App Store transactionId',
       ),
     });
+    this.proEntitlementRealtime?.notifyUser(
+      match.userId,
+      'app_store_package_purchase_changed',
+    );
+    return result;
   }
 
   private async restoreOneTimePurchase(params: {
@@ -768,22 +789,32 @@ export class AppStoreNotificationService {
     );
 
     if (match.domain === 'course') {
-      return this.restoreCourseOrder({
+      const result = await this.restoreCourseOrder({
         orderId: match.orderId,
 
         eventTime: params.eventTime,
 
         transactionId,
       });
+      this.proEntitlementRealtime?.notifyUser(
+        match.userId,
+        'app_store_course_purchase_changed',
+      );
+      return result;
     }
 
-    return this.restorePackageOrder({
+    const result = await this.restorePackageOrder({
       orderId: match.orderId,
 
       eventTime: params.eventTime,
 
       transactionId,
     });
+    this.proEntitlementRealtime?.notifyUser(
+      match.userId,
+      'app_store_package_purchase_changed',
+    );
+    return result;
   }
 
   private async revokeCourseOrder(params: {

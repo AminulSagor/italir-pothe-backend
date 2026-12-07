@@ -38,6 +38,7 @@ import { GooglePlaySubscriptionsModule } from 'src/billing/google-play-subscript
 import { AppStoreCoreModule } from 'src/billing/app-store/app-store-core.module';
 import { InfluencerHubModule } from 'src/influencer-hub/influencer-hub.module';
 import { PackageStoreInvoiceService } from './services/package-store-invoice.service';
+import { ProEntitlementsModule } from 'src/pro-entitlements/pro-entitlements.module';
 
 const packageStoreForexRateProvider: Provider = {
   provide: FOREX_RATE_PROVIDER,
@@ -71,6 +72,7 @@ const packageStoreForexRateProvider: Provider = {
     GooglePlaySubscriptionsModule,
     AppStoreCoreModule,
     InfluencerHubModule,
+    ProEntitlementsModule,
 
     TypeOrmModule.forFeature([
       User,

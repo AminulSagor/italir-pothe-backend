@@ -567,6 +567,7 @@ export class InfluencerHubService {
     regularProviderProductId?: string | null;
     regularProviderBasePlanId?: string | null;
     providerOfferId?: string | null;
+    appStoreOfferType?: AppStoreCouponOfferType | null;
     basePriceEur: string;
   }): Promise<InfluencerCheckoutCouponResolution> {
     const couponCode = params.couponCode.trim().toUpperCase();
@@ -608,6 +609,7 @@ export class InfluencerHubService {
           regularProviderProductId: params.regularProviderProductId,
           regularProviderBasePlanId,
           providerOfferId: params.providerOfferId,
+          appStoreOfferType: params.appStoreOfferType,
           basePriceEur,
         });
       }
@@ -635,8 +637,94 @@ export class InfluencerHubService {
       regularProviderProductId: params.regularProviderProductId,
       regularProviderBasePlanId,
       providerOfferId: params.providerOfferId,
+      appStoreOfferType: params.appStoreOfferType,
       basePriceEur,
     });
+  }
+
+  async resolveCourseAppStoreOfferCodeRedemption(params: {
+    productId: string;
+    offerId: string;
+  }): Promise<{
+    courseId: string;
+    couponCode: string;
+  }> {
+    const mappings = await this.mappingRepository.find({
+      where: {
+        productDomain: InfluencerCouponProductDomain.COURSE,
+        provider: InfluencerBillingProvider.APP_STORE,
+        discountedProviderProductId: params.productId.trim(),
+        providerOfferId: params.offerId.trim(),
+        appStoreOfferType: AppStoreCouponOfferType.OFFER_CODE,
+        isActive: true,
+      },
+      relations: ['coupon'],
+      take: 2,
+    });
+
+    if (mappings.length === 0) {
+      const courses = await this.courseRepository
+        .createQueryBuilder('course')
+        .innerJoinAndSelect(
+          'course.providerProducts',
+          'providerProduct',
+          'providerProduct.provider = :provider AND providerProduct.productId = :productId AND providerProduct.offerId = :offerId AND providerProduct.isActive = true',
+          {
+            provider: InfluencerBillingProvider.APP_STORE,
+            productId: params.productId.trim(),
+            offerId: params.offerId.trim(),
+          },
+        )
+        .getMany();
+
+      if (courses.length === 1 && courses[0].providerProducts.length === 1) {
+        const course = courses[0];
+        const providerProduct = course.providerProducts[0];
+        const accessType =
+          providerProduct.accessType as unknown as InfluencerCouponAccessType;
+        const couponCode =
+          accessType === InfluencerCouponAccessType.TIME_LIMITED
+            ? course.timeLimitedCouponCode
+            : course.couponCode;
+
+        if (couponCode && course.price) {
+          await this.resolveCouponForCheckout({
+            couponCode,
+            productDomain: InfluencerCouponProductDomain.COURSE,
+            productId: course.id,
+            provider: InfluencerBillingProvider.APP_STORE,
+            accessType,
+            durationDays: providerProduct.durationDays,
+            regularProviderProductId: providerProduct.productId,
+            regularProviderBasePlanId: providerProduct.basePlanId,
+            providerOfferId: providerProduct.offerId,
+            appStoreOfferType: AppStoreCouponOfferType.OFFER_CODE,
+            basePriceEur: course.price,
+          });
+
+          return {
+            courseId: course.id,
+            couponCode: couponCode.trim().toUpperCase(),
+          };
+        }
+      }
+    }
+
+    const mapping = mappings[0];
+    if (mappings.length !== 1 || !mapping?.courseId) {
+      throw new BadRequestException(
+        mappings.length > 1
+          ? 'The App Store offer code is mapped to more than one course.'
+          : 'The App Store offer code is not mapped to an active course coupon.',
+      );
+    }
+
+    this.assertCouponActive(mapping.coupon);
+
+    return {
+      courseId: mapping.courseId,
+      couponCode: mapping.coupon.couponCode,
+    };
   }
 
   async recordPendingOrderAttribution(
@@ -897,6 +985,7 @@ export class InfluencerHubService {
     regularProviderProductId?: string | null;
     regularProviderBasePlanId: string | null;
     providerOfferId?: string | null;
+    appStoreOfferType?: AppStoreCouponOfferType | null;
     basePriceEur: string;
   }): Promise<InfluencerCheckoutCouponResolution> {
     const productCouponCode = await this.getProductOwnCouponCode(
@@ -989,7 +1078,8 @@ export class InfluencerHubService {
                   : null,
               providerOfferId: nativeAppStoreOfferId,
               appStoreOfferType: nativeAppStoreOfferId
-                ? AppStoreCouponOfferType.PROMOTIONAL_OFFER
+                ? (params.appStoreOfferType ??
+                  AppStoreCouponOfferType.PROMOTIONAL_OFFER)
                 : null,
               isActive: true,
             }),
@@ -1083,7 +1173,8 @@ export class InfluencerHubService {
                 : null,
             providerOfferId: nativeAppStoreOfferId,
             appStoreOfferType: nativeAppStoreOfferId
-              ? AppStoreCouponOfferType.PROMOTIONAL_OFFER
+              ? (params.appStoreOfferType ??
+                AppStoreCouponOfferType.PROMOTIONAL_OFFER)
               : null,
             isActive: true,
           }),
@@ -1111,7 +1202,8 @@ export class InfluencerHubService {
           mapping.discountedProviderProductId !== regularProviderProductId ||
           mapping.providerOfferId !== providerOfferId ||
           mapping.appStoreOfferType !==
-            AppStoreCouponOfferType.PROMOTIONAL_OFFER ||
+            (params.appStoreOfferType ??
+              AppStoreCouponOfferType.PROMOTIONAL_OFFER) ||
           mapping.providerBasePlanId !== null;
 
         if (mappingNeedsRepair) {
@@ -1119,7 +1211,9 @@ export class InfluencerHubService {
           mapping.discountedProviderProductId = regularProviderProductId;
           mapping.providerBasePlanId = null;
           mapping.providerOfferId = providerOfferId;
-          mapping.appStoreOfferType = AppStoreCouponOfferType.PROMOTIONAL_OFFER;
+          mapping.appStoreOfferType =
+            params.appStoreOfferType ??
+            AppStoreCouponOfferType.PROMOTIONAL_OFFER;
           mapping.isActive = true;
           await this.mappingRepository.save(mapping);
         }
@@ -1592,6 +1686,9 @@ export class InfluencerHubService {
           'Lifetime coupon mappings cannot use duration or base plans.',
         );
       }
+      if (this.isNativeAppStorePromotionalOfferMapping(params)) {
+        return;
+      }
       this.assertCouponProviderProductPrefix(params);
       return;
     }
@@ -1649,7 +1746,7 @@ export class InfluencerHubService {
       params.regularProviderProductId !== params.discountedProviderProductId
     ) {
       throw new BadRequestException(
-        'App Store promotional offers must use the same subscription product ID, an Offer ID, and no base plan IDs.',
+        'Native App Store offers must use the same product ID, an Offer ID, and no base plan IDs.',
       );
     }
 

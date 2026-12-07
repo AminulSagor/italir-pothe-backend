@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Post,
@@ -30,13 +31,24 @@ import { CourseDeviceAccessService } from '../services/course-device-access.serv
 export class CourseDeviceAccessController {
   constructor(private readonly service: CourseDeviceAccessService) {}
 
+  @Get('ios-app-attest-configuration')
+  getIosAppAttestConfiguration() {
+    return this.service.getIosAppAttestConfiguration();
+  }
+
   @Post('courses/:courseId/challenge')
   createChallenge(
     @Param('courseId', new ParseUUIDPipe({ version: '4' })) courseId: string,
     @Req() request: AuthenticatedRequest,
     @Body() dto: CreateCourseDeviceChallengeDto,
+    @Headers('x-course-device-diagnostic-id') diagnosticId?: string,
   ) {
-    return this.service.createChallenge(this.userId(request), courseId, dto);
+    return this.service.createChallenge(
+      this.userId(request),
+      courseId,
+      dto,
+      this.diagnosticId(diagnosticId),
+    );
   }
 
   @Post('courses/:courseId/verify')
@@ -44,8 +56,14 @@ export class CourseDeviceAccessController {
     @Param('courseId', new ParseUUIDPipe({ version: '4' })) courseId: string,
     @Req() request: AuthenticatedRequest,
     @Body() dto: VerifyCourseDeviceDto,
+    @Headers('x-course-device-diagnostic-id') diagnosticId?: string,
   ) {
-    return this.service.verifyDevice(this.userId(request), courseId, dto);
+    return this.service.verifyDevice(
+      this.userId(request),
+      courseId,
+      dto,
+      this.diagnosticId(diagnosticId),
+    );
   }
 
   @Post('courses/:courseId/requests')
@@ -83,5 +101,12 @@ export class CourseDeviceAccessController {
     const id = request.user?.id ?? request.user?.sub;
     if (!id) throw new UnauthorizedException('Authenticated user not found.');
     return id;
+  }
+
+  private diagnosticId(value?: string): string | undefined {
+    const normalized = value?.trim() ?? '';
+    return /^[A-Za-z0-9._-]{1,80}$/.test(normalized)
+      ? normalized
+      : undefined;
   }
 }

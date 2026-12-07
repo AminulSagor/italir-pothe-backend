@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
@@ -44,6 +45,7 @@ import {
 import { GooglePlaySubscriptionLifecycleService } from 'src/billing/google-play-subscriptions/services/google-play-subscription-lifecycle.service';
 import { QueryGooglePlayRtdnEventsDto } from 'src/billing/google-play-reconciliation/dto/google-play-reconciliation.dto';
 import { GooglePlayProductPurchaseV2 } from 'src/billing/types/google-play-billing.type';
+import { ProEntitlementRealtimeService } from 'src/pro-entitlements/services/pro-entitlement-realtime.service';
 
 type InternalPurchaseMatch =
   | {
@@ -98,6 +100,9 @@ export class GooglePlayRtdnProcessorService {
     private readonly adminCourseCommerceService: AdminCourseCommerceService,
 
     private readonly packageStoreService: PackageStoreService,
+
+    @Optional()
+    private readonly proEntitlementRealtime?: ProEntitlementRealtimeService,
   ) {
     this.maxAttempts = this.parsePositiveInteger(
       this.configService.get<string>('GOOGLE_PLAY_RTDN_MAX_ATTEMPTS'),
@@ -792,6 +797,12 @@ export class GooglePlayRtdnProcessorService {
 
           rtdnEventId: event.id,
         });
+      if (result.subscription && !result.ignored) {
+        this.proEntitlementRealtime?.notifyUser(
+          result.subscription.userId,
+          'google_play_subscription_changed',
+        );
+      }
 
       return {
         authoritativePayload: result.sanitizedPayload,
@@ -822,6 +833,13 @@ export class GooglePlayRtdnProcessorService {
     let match = await this.findInternalPurchase({
       tokenHash,
     });
+    if (!match && authoritativePurchase.linkedPurchaseToken) {
+      match = await this.findInternalPurchase({
+        tokenHash: this.googlePlayBillingService.hashPurchaseToken(
+          authoritativePurchase.linkedPurchaseToken,
+        ),
+      });
+    }
 
     const obfuscatedAccountId =
       authoritativePurchase.externalAccountIdentifiers?.obfuscatedExternalAccountId
@@ -835,6 +853,29 @@ export class GooglePlayRtdnProcessorService {
     const purchaseStartedAt = this.parseGooglePlayDate(
       authoritativePurchase.startTime,
     );
+
+    const coursePrepaidRecoveryEnabled =
+      this.configService.get<string>(
+        'GOOGLE_PLAY_COURSE_PREPAID_RTDN_RECOVERY_ENABLED',
+      ) === 'true';
+    const subscriptionBasePlanId = this.extractSubscriptionBasePlanId(
+      authoritativePurchase as unknown as Record<string, unknown>,
+    );
+
+    if (
+      !match &&
+      coursePrepaidRecoveryEnabled &&
+      obfuscatedAccountId &&
+      subscriptionProductId
+    ) {
+      match = await this.findPendingCoursePurchaseByAccount({
+        productId: subscriptionProductId,
+        basePlanId: subscriptionBasePlanId,
+        obfuscatedAccountId,
+        purchaseTime: purchaseStartedAt,
+        rejectAmbiguous: true,
+      });
+    }
 
     if (!match && obfuscatedAccountId && subscriptionProductId) {
       match = await this.findPendingStorePurchaseByAccount({
@@ -858,6 +899,113 @@ export class GooglePlayRtdnProcessorService {
     }
 
     let initialOrderId: string | null = null;
+
+    if (coursePrepaidRecoveryEnabled && match?.domain === 'course') {
+      const order = await this.courseOrderRepository.findOne({
+        where: { id: match.transaction.orderId },
+      });
+      if (!order) {
+        throw new ConflictException('Matched course order was not found.');
+      }
+
+      const synchronizesExpiry = [
+        GooglePlaySubscriptionNotificationType.RECOVERED,
+        GooglePlaySubscriptionNotificationType.RENEWED,
+        GooglePlaySubscriptionNotificationType.PURCHASED,
+        GooglePlaySubscriptionNotificationType.RESTARTED,
+        GooglePlaySubscriptionNotificationType.DEFERRED,
+        GooglePlaySubscriptionNotificationType.ITEMS_CHANGED,
+      ].includes(item.notificationType);
+      const synchronizesEntitlement = [
+        GooglePlaySubscriptionNotificationType.RECOVERED,
+        GooglePlaySubscriptionNotificationType.RENEWED,
+        GooglePlaySubscriptionNotificationType.PURCHASED,
+        GooglePlaySubscriptionNotificationType.CANCELED,
+        GooglePlaySubscriptionNotificationType.ON_HOLD,
+        GooglePlaySubscriptionNotificationType.IN_GRACE_PERIOD,
+        GooglePlaySubscriptionNotificationType.RESTARTED,
+        GooglePlaySubscriptionNotificationType.DEFERRED,
+        GooglePlaySubscriptionNotificationType.PAUSED,
+        GooglePlaySubscriptionNotificationType.REVOKED,
+        GooglePlaySubscriptionNotificationType.EXPIRED,
+        GooglePlaySubscriptionNotificationType.ITEMS_CHANGED,
+      ].includes(item.notificationType);
+      let synchronizedOrder = order;
+      const previousExpiry = order.entitlementExpiresAt?.getTime() ?? 0;
+
+      if (
+        synchronizesExpiry &&
+        order.status !== CoursePurchaseStatus.PAID &&
+        order.status !== CoursePurchaseStatus.REFUNDED
+      ) {
+        await this.courseCommerceService.verifyGooglePlayPurchase({
+          userId: order.userId,
+          orderId: order.id,
+          dto: {
+            productId: subscriptionProductId ?? match.transaction.productId,
+            purchaseToken: item.purchaseToken,
+          },
+          source: 'RTDN',
+        });
+        synchronizedOrder =
+          (await this.courseOrderRepository.findOne({
+            where: { id: order.id },
+          })) ?? order;
+      }
+
+      if (
+        synchronizesEntitlement &&
+        synchronizedOrder.status === CoursePurchaseStatus.PAID
+      ) {
+        const synchronized =
+          await this.courseCommerceService.synchronizeGooglePlaySubscriptionFromRtdn(
+            {
+              orderId: order.id,
+              purchaseToken: item.purchaseToken,
+              purchase: authoritativePurchase,
+              notificationType: item.notificationType,
+              eventTime: event.eventTime,
+            },
+          );
+        return {
+          authoritativePayload: authoritativePurchase as unknown as Record<
+            string,
+            unknown
+          >,
+          result: {
+            action: 'course_subscription_synchronized',
+            domain: 'course',
+            internalOrderId: order.id,
+            notificationType: item.notificationType,
+            matched: true,
+            ignored: synchronized.ignored,
+            renewalRecorded:
+              !synchronized.ignored &&
+              synchronized.expiresAt.getTime() > previousExpiry,
+            entitlementChanged:
+              !synchronized.ignored &&
+              (synchronized.changed ||
+                synchronized.expiresAt.getTime() !== previousExpiry),
+          },
+        };
+      }
+
+      return {
+        authoritativePayload: authoritativePurchase as unknown as Record<
+          string,
+          unknown
+        >,
+        result: {
+          action: 'course_subscription_event_recorded',
+          domain: 'course',
+          internalOrderId: order.id,
+          notificationType: item.notificationType,
+          matched: true,
+          renewalRecorded: false,
+          entitlementChanged: false,
+        },
+      };
+    }
 
     if (
       item.notificationType ===
@@ -916,6 +1064,12 @@ export class GooglePlayRtdnProcessorService {
 
         initialOrderId,
       });
+    if (lifecycleResult.subscription && !lifecycleResult.ignored) {
+      this.proEntitlementRealtime?.notifyUser(
+        lifecycleResult.subscription.userId,
+        'google_play_subscription_changed',
+      );
+    }
 
     return {
       authoritativePayload: lifecycleResult.sanitizedPayload,
@@ -991,6 +1145,15 @@ export class GooglePlayRtdnProcessorService {
 
           rtdnEventId: event.id,
         });
+      if (
+        lifecycleResult.entitlementRevoked &&
+        lifecycleResult.subscription
+      ) {
+        this.proEntitlementRealtime?.notifyUser(
+          lifecycleResult.subscription.userId,
+          'google_play_subscription_changed',
+        );
+      }
 
       return {
         authoritativePayload: null,
@@ -1052,6 +1215,26 @@ export class GooglePlayRtdnProcessorService {
 
         eventTime: event.eventTime,
       });
+      if (this.proEntitlementRealtime?.isEnabled()) {
+        try {
+          const order = await this.courseOrderRepository.findOne({
+            where: { id: match.transaction.orderId },
+            select: { userId: true },
+          });
+          if (order) {
+            this.proEntitlementRealtime.notifyUser(
+              order.userId,
+              'google_play_course_purchase_changed',
+            );
+          }
+        } catch (error) {
+          this.logger.debug(
+            `Could not resolve voided course notification recipient: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
 
       return {
         authoritativePayload: null,
@@ -1099,11 +1282,15 @@ export class GooglePlayRtdnProcessorService {
 
   private async findPendingCoursePurchaseByAccount(params: {
     productId: string;
+    basePlanId?: string | null;
     obfuscatedAccountId: string;
+    purchaseTime?: Date | null;
+    rejectAmbiguous?: boolean;
   }): Promise<InternalPurchaseMatch | null> {
-    const transactions = await this.courseTransactionRepository
+    const query = this.courseTransactionRepository
       .createQueryBuilder('transaction')
       .innerJoinAndSelect('transaction.order', 'purchaseOrder')
+      .innerJoin('purchaseOrder.providerSnapshot', 'providerSnapshot')
       .where('transaction.provider = :provider', {
         provider: CoursePaymentProvider.GOOGLE_PLAY,
       })
@@ -1119,7 +1306,29 @@ export class GooglePlayRtdnProcessorService {
           CoursePurchaseStatus.PENDING,
           CoursePurchaseStatus.PROCESSING,
         ],
-      })
+      });
+
+    if (params.basePlanId) {
+      query.andWhere('providerSnapshot.basePlanId = :basePlanId', {
+        basePlanId: params.basePlanId,
+      });
+    }
+
+    if (params.purchaseTime) {
+      query
+        .andWhere('purchaseOrder.createdAt >= :earliestAllowedOrderTime', {
+          earliestAllowedOrderTime: new Date(
+            params.purchaseTime.getTime() - this.pendingOrderMatchWindowMs(),
+          ),
+        })
+        .andWhere('purchaseOrder.createdAt <= :latestAllowedOrderTime', {
+          latestAllowedOrderTime: new Date(
+            params.purchaseTime.getTime() + 5 * 60 * 1000,
+          ),
+        });
+    }
+
+    const transactions = await query
       .orderBy('purchaseOrder.createdAt', 'DESC')
       .take(2)
       .getMany();
@@ -1129,6 +1338,11 @@ export class GooglePlayRtdnProcessorService {
     }
 
     if (transactions.length > 1) {
+      if (params.rejectAmbiguous) {
+        throw new ConflictException(
+          'Multiple pending Google Play course orders match this subscription. Manual reconciliation is required.',
+        );
+      }
       this.logger.warn(
         'Multiple pending Google Play course orders matched the same account and product. The latest order will be used.',
       );
@@ -1175,6 +1389,17 @@ export class GooglePlayRtdnProcessorService {
         params.purchaseTime.getTime() + 5 * 60 * 1000,
       );
 
+      if (
+        this.configService.get<string>(
+          'GOOGLE_PLAY_STRICT_PENDING_ORDER_MATCH_ENABLED',
+        ) === 'true'
+      ) {
+        query.andWhere('storeOrder.createdAt >= :earliestAllowedOrderTime', {
+          earliestAllowedOrderTime: new Date(
+            params.purchaseTime.getTime() - this.pendingOrderMatchWindowMs(),
+          ),
+        });
+      }
       query.andWhere('storeOrder.createdAt <= :latestAllowedOrderTime', {
         latestAllowedOrderTime,
       });
@@ -1190,6 +1415,15 @@ export class GooglePlayRtdnProcessorService {
     }
 
     if (transactions.length > 1) {
+      if (
+        this.configService.get<string>(
+          'GOOGLE_PLAY_STRICT_PENDING_ORDER_MATCH_ENABLED',
+        ) === 'true'
+      ) {
+        throw new ConflictException(
+          'Multiple pending Google Play package-store orders match this subscription. Manual reconciliation is required.',
+        );
+      }
       this.logger.warn(
         'Multiple recoverable Google Play package-store orders matched the same account and product. The newest eligible order will be used.',
       );
@@ -1216,9 +1450,16 @@ export class GooglePlayRtdnProcessorService {
                 transaction.tokenHash = :tokenHash
                 OR transaction.providerTransactionId = :providerOrderId
               )`
-          : 'transaction.tokenHash = :tokenHash',
+          : `(
+              transaction.tokenHash = :tokenHash
+              OR COALESCE(
+                transaction.verificationPayload -> 'previousPurchaseTokenHashes',
+                '[]'::jsonb
+              ) @> CAST(:tokenHashJson AS jsonb)
+            )`,
         {
           tokenHash: params.tokenHash,
+          tokenHashJson: JSON.stringify([params.tokenHash]),
 
           providerOrderId: params.providerOrderId,
         },
@@ -1283,6 +1524,18 @@ export class GooglePlayRtdnProcessorService {
     return Number.isNaN(date.getTime()) ? null : date;
   }
 
+  private pendingOrderMatchWindowMs(): number {
+    const configured = Number(
+      this.configService.get<string>(
+        'GOOGLE_PLAY_PENDING_ORDER_MATCH_WINDOW_HOURS',
+      ) ?? '24',
+    );
+    const hours = Number.isFinite(configured)
+      ? Math.min(168, Math.max(1, configured))
+      : 24;
+    return hours * 60 * 60 * 1000;
+  }
+
   private extractSubscriptionProductId(
     authoritative: Record<string, unknown>,
   ): string | null {
@@ -1305,6 +1558,21 @@ export class GooglePlayRtdnProcessorService {
     const productId = (firstLineItem as Record<string, unknown>).productId;
 
     return typeof productId === 'string' ? productId : null;
+  }
+
+  private extractSubscriptionBasePlanId(
+    authoritative: Record<string, unknown>,
+  ): string | null {
+    const lineItems = authoritative.lineItems;
+    if (!Array.isArray(lineItems) || lineItems.length !== 1) return null;
+    const lineItem = lineItems[0];
+    if (typeof lineItem !== 'object' || lineItem === null) return null;
+    const offerDetails = (lineItem as Record<string, unknown>).offerDetails;
+    if (typeof offerDetails !== 'object' || offerDetails === null) return null;
+    const basePlanId = (offerDetails as Record<string, unknown>).basePlanId;
+    return typeof basePlanId === 'string' && basePlanId.trim()
+      ? basePlanId.trim()
+      : null;
   }
 
   private async markProcessingFailure(

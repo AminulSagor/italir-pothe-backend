@@ -25,6 +25,7 @@ import { GooglePlayBillingModule } from 'src/billing/google-play/google-play-bil
 import { ProviderRefundOperation } from 'src/billing/entities/provider-refund-operation.entity';
 import { AppStoreCoreModule } from 'src/billing/app-store/app-store-core.module';
 import { InfluencerHubModule } from 'src/influencer-hub/influencer-hub.module';
+import { ProEntitlementsModule } from 'src/pro-entitlements/pro-entitlements.module';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { InfluencerHubModule } from 'src/influencer-hub/influencer-hub.module';
     GooglePlayBillingModule,
     AppStoreCoreModule,
     InfluencerHubModule,
+    ProEntitlementsModule,
 
     TypeOrmModule.forFeature([
       User,

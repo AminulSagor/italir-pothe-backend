@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -50,9 +52,12 @@ import {
   ProviderRefundStatus,
 } from 'src/billing/types/provider-refund.type';
 import { CourseOrderProviderTransaction } from '../entities/course-order-provider-transaction.entity';
+import { ProEntitlementRealtimeService } from 'src/pro-entitlements/services/pro-entitlement-realtime.service';
 
 @Injectable()
 export class AdminCourseCommerceService {
+  private readonly logger = new Logger(AdminCourseCommerceService.name);
+
   constructor(
     @InjectRepository(Course)
     private readonly courseRepository: Repository<Course>,
@@ -86,6 +91,8 @@ export class AdminCourseCommerceService {
     private readonly refundOperationRepository: Repository<ProviderRefundOperation>,
 
     private readonly googlePlayBillingService: GooglePlayBillingService,
+    @Optional()
+    private readonly proEntitlementRealtime?: ProEntitlementRealtimeService,
   ) {}
 
   async createProviderProduct(
@@ -674,6 +681,11 @@ export class AdminCourseCommerceService {
       return { grant, enrollment };
     });
 
+    this.proEntitlementRealtime?.notifyUser(
+      result.grant.userId,
+      'admin_grant_changed',
+    );
+
     return {
       message: 'External course access granted successfully.',
       enrollmentId: result.enrollment.id,
@@ -727,6 +739,11 @@ export class AdminCourseCommerceService {
 
       return { grant, enrollmentRevoked, alreadyRevoked: false };
     });
+
+    this.proEntitlementRealtime?.notifyUser(
+      result.grant.userId,
+      'admin_grant_changed',
+    );
 
     return {
       message: result.alreadyRevoked
@@ -1258,8 +1275,9 @@ export class AdminCourseCommerceService {
       }
     }
 
+    let result: Awaited<ReturnType<typeof this.applyCourseRefundLocally>>;
     try {
-      return await this.applyCourseRefundLocally({
+      result = await this.applyCourseRefundLocally({
         orderId: params.orderId,
         operationId: prepared.operation.id,
       });
@@ -1272,6 +1290,27 @@ export class AdminCourseCommerceService {
 
       throw error;
     }
+    if (this.proEntitlementRealtime?.isEnabled()) {
+      try {
+        const order = await this.purchaseOrderRepository.findOne({
+          where: { id: params.orderId },
+          select: { userId: true },
+        });
+        if (order) {
+          this.proEntitlementRealtime.notifyUser(
+            order.userId,
+            'course_purchase_changed',
+          );
+        }
+      } catch (error) {
+        this.logger.debug(
+          `Could not resolve course refund notification recipient: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    return result;
   }
 
   private async prepareCourseRefundOperation(params: {

@@ -21,7 +21,10 @@ export class RewardedAdsController {
   @Get('config')
   @UseGuards(JwtAuthGuard)
   config(@Req() request: AuthenticatedRequest) {
-    return this.rewardedAds.getConfiguration(this.userId(request));
+    return this.rewardedAds.getConfiguration(
+      this.userId(request),
+      this.supportsCentralizedEntitlement(request),
+    );
   }
 
   @Post('sessions')
@@ -30,7 +33,24 @@ export class RewardedAdsController {
     @Req() request: AuthenticatedRequest,
     @Body() dto: CreateRewardedSessionDto,
   ) {
-    return this.rewardedAds.createSession(this.userId(request), dto);
+    return this.rewardedAds.createSession(
+      this.userId(request),
+      dto,
+      this.supportsCentralizedEntitlement(request),
+    );
+  }
+
+  @Post('sessions/:id/authorize-show')
+  @UseGuards(JwtAuthGuard)
+  authorizeShow(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return this.rewardedAds.authorizeShow(
+      this.userId(request),
+      id,
+      this.supportsCentralizedEntitlement(request),
+    );
   }
 
   @Get('sessions/:id')
@@ -78,5 +98,9 @@ export class RewardedAdsController {
     const id = request.user?.id ?? request.user?.sub;
     if (!id) throw new UnauthorizedException('Authenticated user not found.');
     return id;
+  }
+
+  private supportsCentralizedEntitlement(request: AuthenticatedRequest) {
+    return request.headers['x-pro-entitlement-capability'] === 'v1';
   }
 }

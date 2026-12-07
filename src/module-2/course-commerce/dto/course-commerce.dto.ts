@@ -120,6 +120,12 @@ export class VerifyCourseAppStorePurchaseDto {
   signedTransactionInfo: string;
 }
 
+export class RedeemCourseAppStoreOfferCodeDto extends VerifyCourseAppStorePurchaseDto {
+  @IsOptional()
+  @IsUUID('4')
+  pendingOrderId?: string;
+}
+
 export class PurchaseHistoryQueryDto {
   @IsOptional()
   @Type(() => Number)

@@ -9,10 +9,14 @@ import { FreeVideoEntitlement } from './entities/free-video-entitlement.entity';
 import { RewardedAdSession } from './entities/rewarded-ad-session.entity';
 import { RewardedUserState } from './entities/rewarded-user-state.entity';
 import { RewardedAdsService } from './services/rewarded-ads.service';
+import { ProEntitlementsModule } from 'src/pro-entitlements/pro-entitlements.module';
+import { AppStoreCoreModule } from 'src/billing/app-store/app-store-core.module';
 
 @Module({
   imports: [
     GooglePlaySubscriptionsModule,
+    AppStoreCoreModule,
+    ProEntitlementsModule,
     TypeOrmModule.forFeature([
       RewardedAdSession,
       FreeVideoEntitlement,

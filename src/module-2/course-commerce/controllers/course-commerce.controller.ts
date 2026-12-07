@@ -18,6 +18,7 @@ import {
   CreateCoursePurchaseOrderDto,
   MyEnrollmentQueryDto,
   PurchaseHistoryQueryDto,
+  RedeemCourseAppStoreOfferCodeDto,
   VerifyCourseAppStorePurchaseDto,
   VerifyCourseGooglePlayPurchaseDto,
 } from '../dto/course-commerce.dto';
@@ -85,6 +86,17 @@ export class CourseCommerceController {
     @Req() request: AuthenticatedRequest,
   ) {
     return this.courseCommerceService.restoreAppStorePurchase({
+      userId: this.getUserId(request),
+      dto,
+    });
+  }
+
+  @Post('course-commerce/app-store/offer-code/redeem')
+  async redeemAppStoreOfferCode(
+    @Body() dto: RedeemCourseAppStoreOfferCodeDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.courseCommerceService.redeemAppStoreOfferCode({
       userId: this.getUserId(request),
       dto,
     });

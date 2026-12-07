@@ -1,18 +1,18 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   Brackets,
   DataSource,
   EntityManager,
-  In,
-  LessThan,
-  LessThanOrEqual,
   Repository,
 } from 'typeorm';
 
@@ -110,6 +110,12 @@ export interface SubscriptionSyncResult {
   sanitizedPayload: Record<string, unknown> | null;
 }
 
+export interface LapsedSubscriptionRefreshResult {
+  candidates: number;
+  synchronized: number;
+  failed: number;
+}
+
 @Injectable()
 export class GooglePlaySubscriptionLifecycleService {
   constructor(
@@ -130,6 +136,9 @@ export class GooglePlaySubscriptionLifecycleService {
     private readonly googlePlayBillingService: GooglePlayBillingService,
 
     private readonly tokenCipherService: GooglePlaySubscriptionTokenCipherService,
+
+    @Optional()
+    private readonly configService?: ConfigService,
   ) {}
 
   private readonly refreshLogger = new Logger(
@@ -143,21 +152,28 @@ export class GooglePlaySubscriptionLifecycleService {
    * Renewals normally arrive via RTDN. When an RTDN is missed or RTDN is not
    * configured, the stored expiry goes stale and an active subscriber would
    * be treated as expired. Callers run this before deciding entitlement.
-   * Throttled per subscription by lastSyncedAt; failures are logged and
-   * never block the caller.
+   * Throttled per subscription by lastSyncedAt. Failures are logged and
+   * returned so entitlement callers can fail closed without throwing away
+   * successful refreshes for other subscriptions.
    */
   async refreshLapsedSubscriptionsForUser(
     userId: string,
     minIntervalMs = 30_000,
-  ): Promise<void> {
+    packageType?: StorePackageType,
+  ): Promise<LapsedSubscriptionRefreshResult> {
     const now = new Date();
-    const lapsed = await this.subscriptionRepository.find({
-      where: {
-        userId,
+    const query = this.subscriptionRepository
+      .createQueryBuilder('subscription')
+      .where('subscription.userId = :userId', { userId })
+      .andWhere('subscription.provider = :provider', {
         provider: StorePaymentProvider.GOOGLE_PLAY,
-        expiresAt: LessThanOrEqual(now),
-        lastSyncedAt: LessThan(new Date(now.getTime() - minIntervalMs)),
-        status: In([
+      })
+      .andWhere('subscription.expiresAt <= :now', { now })
+      .andWhere('subscription.lastSyncedAt < :staleBefore', {
+        staleBefore: new Date(now.getTime() - minIntervalMs),
+      })
+      .andWhere('subscription.status IN (:...statuses)', {
+        statuses: [
           StoreSubscriptionStatus.ACTIVE,
           StoreSubscriptionStatus.IN_GRACE_PERIOD,
           StoreSubscriptionStatus.ON_HOLD,
@@ -165,11 +181,24 @@ export class GooglePlaySubscriptionLifecycleService {
           StoreSubscriptionStatus.CANCELED,
           StoreSubscriptionStatus.PENDING,
           StoreSubscriptionStatus.UNKNOWN,
-        ]),
-      },
-      take: 5,
-    });
+        ],
+      })
+      .take(5);
+    if (packageType) {
+      query
+        .innerJoin(
+          StoreOrderPackageSnapshot,
+          'packageSnapshot',
+          'packageSnapshot.orderId = subscription.initialOrderId',
+        )
+        .andWhere('packageSnapshot.packageType = :packageType', {
+          packageType,
+        });
+    }
+    const lapsed = await query.getMany();
 
+    let synchronized = 0;
+    let failed = 0;
     for (const subscription of lapsed) {
       try {
         const purchaseToken = this.tokenCipherService.decrypt({
@@ -190,7 +219,20 @@ export class GooglePlaySubscriptionLifecycleService {
           initialOrderId: subscription.initialOrderId,
           expectedUserId: subscription.userId,
         });
+        synchronized += 1;
       } catch (error) {
+        if (
+          error instanceof HttpException &&
+          error.getStatus() === 410 &&
+          this.configService?.get<string>(
+            'CENTRALIZED_PRO_ENTITLEMENT_ENABLED',
+          ) === 'true'
+        ) {
+          await this.markLapsedSubscriptionEnded(subscription.id, now);
+          synchronized += 1;
+          continue;
+        }
+        failed += 1;
         this.refreshLogger.warn(
           `Lapsed Google Play subscription refresh failed for ${subscription.id}: ${
             error instanceof Error ? error.message : String(error)
@@ -198,6 +240,35 @@ export class GooglePlaySubscriptionLifecycleService {
         );
       }
     }
+
+    return { candidates: lapsed.length, synchronized, failed };
+  }
+
+  private async markLapsedSubscriptionEnded(
+    subscriptionId: string,
+    synchronizedAt: Date,
+  ): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(StoreSubscription);
+      const subscription = await repository.findOne({
+        where: { id: subscriptionId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!subscription || !subscription.expiresAt) return;
+      if (subscription.expiresAt.getTime() > synchronizedAt.getTime()) return;
+
+      subscription.status = StoreSubscriptionStatus.EXPIRED;
+      subscription.rawSubscriptionState = 'SUBSCRIPTION_STATE_EXPIRED';
+      subscription.entitlementStatus = StoreSubscriptionEntitlementStatus.ENDED;
+      subscription.entitlementActive = false;
+      subscription.expiredAt = subscription.expiresAt;
+      subscription.lastSyncedAt = synchronizedAt;
+      await repository.save(subscription);
+      await this.recomputeUnlimitedStreakProtection(
+        subscription.userId,
+        manager,
+      );
+    });
   }
 
   async registerInitialPurchase(params: {

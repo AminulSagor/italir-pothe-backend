@@ -293,13 +293,13 @@ export class ImportantVerbRulesService {
       formKey = ImportantVerbFormKey.SUBJUNCTIVE_IMPERFECT;
     } else if (has("subjunctive") && has("present")) {
       formKey = ImportantVerbFormKey.SUBJUNCTIVE_PRESENT;
+    } else if (has("indicative") && has("imperfect")) {
+      formKey = ImportantVerbFormKey.IMPERFECT;
     } else if (
       has("indicative") &&
       has("past", "preterite", "past-remote", "remote-past")
     ) {
       formKey = ImportantVerbFormKey.REMOTE_PAST;
-    } else if (has("indicative") && has("imperfect")) {
-      formKey = ImportantVerbFormKey.IMPERFECT;
     } else if (has("indicative") && has("future")) {
       formKey = ImportantVerbFormKey.SIMPLE_FUTURE;
     } else if (has("indicative") && has("present") && !has("participle")) {
