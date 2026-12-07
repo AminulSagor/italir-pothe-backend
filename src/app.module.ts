@@ -55,6 +55,7 @@ import { AppUpdateModule } from './app-update/app-update.module';
 import { CourseDeviceAccessModule } from './course-device-access/course-device-access.module';
 import { AiConsentModule } from './ai-consent/ai-consent.module';
 import { RewardedAdsModule } from './rewarded-ads/rewarded-ads.module';
+import { AudioManagementModule } from './audio-management/audio-management.module';
 
 @Module({
   imports: [
@@ -144,6 +145,7 @@ import { RewardedAdsModule } from './rewarded-ads/rewarded-ads.module';
     CourseDeviceAccessModule,
     AiConsentModule,
     RewardedAdsModule,
+    AudioManagementModule,
   ],
   controllers: [AppController],
   providers: [AppService],
