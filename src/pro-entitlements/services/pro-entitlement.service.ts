@@ -152,15 +152,15 @@ export class ProEntitlementService {
            )
         UNION ALL
         SELECT 'admin_grant' AS source,
-               CASE WHEN grant."accessType" = $2 THEN NULL ELSE grant."expiresAt" END
-          FROM "admin_course_access_grants" grant
-         WHERE grant."userId" = $1
-           AND grant.status = $6
-           AND grant."revokedAt" IS NULL
+               CASE WHEN admin_grant."accessType" = $2 THEN NULL ELSE admin_grant."expiresAt" END
+          FROM "admin_course_access_grants" admin_grant
+         WHERE admin_grant."userId" = $1
+           AND admin_grant.status = $6
+           AND admin_grant."revokedAt" IS NULL
            AND (
-             (grant."accessType" = $2 AND grant."expiresAt" IS NULL)
+             (admin_grant."accessType" = $2 AND admin_grant."expiresAt" IS NULL)
              OR
-             (grant."accessType" = $4 AND grant."expiresAt" > $5)
+             (admin_grant."accessType" = $4 AND admin_grant."expiresAt" > $5)
            )
         UNION ALL
         SELECT 'ad_free_subscription' AS source,
