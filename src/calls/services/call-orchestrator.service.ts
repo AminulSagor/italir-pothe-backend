@@ -242,6 +242,7 @@ export class CallOrchestratorService implements OnModuleDestroy {
 
     return {
       call: this.presentCall(call),
+      caller: call.caller ? this.presentUser(call.caller) : null,
     };
   }
 
