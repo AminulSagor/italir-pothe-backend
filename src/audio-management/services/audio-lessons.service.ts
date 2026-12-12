@@ -68,6 +68,7 @@ export class AudioLessonsService {
         slug,
         lessonLabel: dto.lessonLabel ?? `Lesson ${lessonCount + 1}`,
         title: dto.title,
+        groupName: dto.groupName ?? null,
         bengaliTitle: dto.bengaliTitle ?? null,
         description: dto.description ?? null,
         transcript: dto.transcript ?? null,
@@ -121,6 +122,7 @@ export class AudioLessonsService {
       }
 
       if (dto.title !== undefined) lesson.title = dto.title;
+      if (dto.groupName !== undefined) lesson.groupName = dto.groupName;
       if (dto.lessonLabel !== undefined) {
         lesson.lessonLabel = dto.lessonLabel ?? 'Audio lesson';
       }
@@ -170,8 +172,22 @@ export class AudioLessonsService {
         isPublic: query.visibility === 'public',
       });
     }
+    if (query.groupName) {
+      builder.andWhere('audio.groupName = :groupName', {
+        groupName: query.groupName,
+      });
+    }
 
-    const [lessons, totalItems] = await builder.getManyAndCount();
+    const [[lessons, totalItems], groups] = await Promise.all([
+      builder.getManyAndCount(),
+      this.audioLessonRepository
+        .createQueryBuilder('audio')
+        .select('audio.groupName', 'groupName')
+        .distinct(true)
+        .where('audio.groupName IS NOT NULL')
+        .orderBy('audio.groupName', 'ASC')
+        .getRawMany<{ groupName: string }>(),
+    ]);
     const counts = await this.audioLessonRepository
       .createQueryBuilder('audio')
       .select('COUNT(*)', 'total')
@@ -190,6 +206,7 @@ export class AudioLessonsService {
 
     return {
       items: lessons.map((lesson) => this.toAdminResponse(lesson)),
+      groupNames: groups.map(({ groupName }) => groupName),
       pagination: {
         page,
         limit,
@@ -369,6 +386,7 @@ export class AudioLessonsService {
       slug: lesson.slug,
       lessonLabel: lesson.lessonLabel,
       title: lesson.title,
+      groupName: lesson.groupName,
       bengaliTitle: lesson.bengaliTitle,
       description: lesson.description,
       transcript: lesson.transcript,

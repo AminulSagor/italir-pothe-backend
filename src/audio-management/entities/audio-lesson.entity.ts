@@ -34,6 +34,9 @@ export class AudioLesson {
   @Column({ type: 'varchar', length: 180 })
   title: string;
 
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  groupName: string | null;
+
   @Column({ type: 'varchar', length: 180, nullable: true })
   bengaliTitle: string | null;
 

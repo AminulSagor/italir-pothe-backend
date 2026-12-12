@@ -18,6 +18,7 @@ describe('AudioLessonsService', () => {
     title: 'Saluti e Presentazioni',
     bengaliTitle: 'অভিবাদন ও পরিচয়',
     description: null,
+    groupName: null,
     transcript: null,
     translation: null,
     status: AudioLessonStatus.PUBLISHED,
