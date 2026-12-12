@@ -42,6 +42,12 @@ export class CreateAudioLessonDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
+  groupName?: string | null;
+
+  @Transform(optionalTrimmedString)
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
   lessonLabel?: string | null;
 
   @Transform(optionalTrimmedString)
@@ -91,6 +97,12 @@ export class UpdateAudioLessonDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
+  groupName?: string | null;
+
+  @Transform(optionalTrimmedString)
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
   lessonLabel?: string | null;
 
   @Transform(optionalTrimmedString)
@@ -132,6 +144,11 @@ export class AudioLessonListQueryDto {
   @IsString()
   @MaxLength(120)
   search?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  groupName?: string;
 
   @IsOptional()
   @IsIn(['all', ...Object.values(AudioLessonStatus)])
