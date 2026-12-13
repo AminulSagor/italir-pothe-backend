@@ -25,6 +25,7 @@ import {
   AudioLessonListQueryDto,
   BulkDeleteAudioLessonsDto,
   BulkUpdateAudioLessonStatusDto,
+  CreateAudioGroupDto,
   CreateAudioLessonDto,
   UpdateAudioLessonDto,
   UpdateAudioLessonStatusDto,
@@ -78,6 +79,16 @@ export class AdminAudioLessonsController {
   @Get()
   async list(@Query() query: AudioLessonListQueryDto) {
     return this.audioLessonsService.list(query);
+  }
+
+  @Get('groups/options')
+  async listGroups() {
+    return this.audioLessonsService.listGroups();
+  }
+
+  @Post('groups/options')
+  async createGroup(@Body() dto: CreateAudioGroupDto) {
+    return this.audioLessonsService.createGroup(dto.name);
   }
 
   @Get(':slug')

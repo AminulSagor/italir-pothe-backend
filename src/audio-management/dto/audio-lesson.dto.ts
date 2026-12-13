@@ -32,6 +32,13 @@ const formDataBoolean = ({ value }: { value: unknown }) => {
   return value;
 };
 
+export class CreateAudioGroupDto {
+  @Transform(optionalTrimmedString)
+  @IsString()
+  @Length(1, 100)
+  name: string;
+}
+
 export class CreateAudioLessonDto {
   @Transform(({ value }) => String(value ?? '').trim())
   @IsString()

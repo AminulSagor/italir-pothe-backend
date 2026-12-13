@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -20,6 +21,7 @@ import {
   AudioLesson,
   AudioLessonStatus,
 } from '../entities/audio-lesson.entity';
+import { AudioGroup } from '../entities/audio-group.entity';
 import {
   AudioProcessingService,
   ProcessedAudio,
@@ -149,6 +151,38 @@ export class AudioLessonsService {
     }
   }
 
+  async listGroups(): Promise<string[]> {
+    const [savedGroups, assignedGroups] = await Promise.all([
+      this.audioLessonRepository.manager.getRepository(AudioGroup).find(),
+      this.audioLessonRepository
+        .createQueryBuilder('audio')
+        .select('audio.groupName', 'name')
+        .distinct(true)
+        .where('audio.groupName IS NOT NULL')
+        .getRawMany<{ name: string }>(),
+    ]);
+
+    return [...new Set([...savedGroups, ...assignedGroups].map(({ name }) => name))]
+      .filter(Boolean)
+      .sort((first, second) => first.localeCompare(second));
+  }
+
+  async createGroup(name: string) {
+    const result = await this.audioLessonRepository.manager
+      .getRepository(AudioGroup)
+      .createQueryBuilder()
+      .insert()
+      .values({ name })
+      .orIgnore()
+      .returning('name')
+      .execute();
+
+    if (!result.raw.length) {
+      throw new ConflictException('A group with this name already exists.');
+    }
+    return { name };
+  }
+
   async list(query: AudioLessonListQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 10;
@@ -178,15 +212,9 @@ export class AudioLessonsService {
       });
     }
 
-    const [[lessons, totalItems], groups] = await Promise.all([
+    const [[lessons, totalItems], groupNames] = await Promise.all([
       builder.getManyAndCount(),
-      this.audioLessonRepository
-        .createQueryBuilder('audio')
-        .select('audio.groupName', 'groupName')
-        .distinct(true)
-        .where('audio.groupName IS NOT NULL')
-        .orderBy('audio.groupName', 'ASC')
-        .getRawMany<{ groupName: string }>(),
+      this.listGroups(),
     ]);
     const counts = await this.audioLessonRepository
       .createQueryBuilder('audio')
@@ -206,7 +234,7 @@ export class AudioLessonsService {
 
     return {
       items: lessons.map((lesson) => this.toAdminResponse(lesson)),
-      groupNames: groups.map(({ groupName }) => groupName),
+      groupNames,
       pagination: {
         page,
         limit,
