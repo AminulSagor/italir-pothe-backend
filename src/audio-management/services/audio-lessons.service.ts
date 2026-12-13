@@ -162,9 +162,20 @@ export class AudioLessonsService {
         .getRawMany<{ name: string }>(),
     ]);
 
+    const removedNames = new Set(
+      savedGroups.filter((group) => group.isRemoved).map(({ name }) => name),
+    );
     return [...new Set([...savedGroups, ...assignedGroups].map(({ name }) => name))]
-      .filter(Boolean)
+      .filter((name) => name && !removedNames.has(name))
       .sort((first, second) => first.localeCompare(second));
+  }
+
+  async deleteGroup(name: string) {
+    await this.audioLessonRepository.manager
+      .getRepository(AudioGroup)
+      .upsert({ name, isRemoved: true }, ['name']);
+
+    return { deleted: true };
   }
 
   async createGroup(name: string) {

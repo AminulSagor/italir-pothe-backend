@@ -91,6 +91,11 @@ export class AdminAudioLessonsController {
     return this.audioLessonsService.createGroup(dto.name);
   }
 
+  @Delete('groups/options')
+  async deleteGroup(@Body() dto: CreateAudioGroupDto) {
+    return this.audioLessonsService.deleteGroup(dto.name);
+  }
+
   @Get(':slug')
   async getOne(@Param('slug') slug: string) {
     return this.audioLessonsService.getAdmin(slug);
