@@ -111,6 +111,8 @@ export class AdminCourseCommerceService {
 
     this.validateProviderProductConfiguration({
       provider: dto.provider,
+      productId,
+      offerId,
       productType,
       accessType,
       durationDays,
@@ -219,19 +221,24 @@ export class AdminCourseCommerceService {
 
     this.validateProviderProductConfiguration({
       provider: current.provider,
+      productId,
+      offerId,
       productType,
       accessType,
       durationDays,
       basePlanId,
     });
 
+    // Apple offer codes configure future checkouts. Existing orders verify
+    // against the offer ID captured in their own provider snapshot.
     const identityIsChanging =
       productId !== current.productId ||
       productType !== current.productType ||
       accessType !== current.accessType ||
       durationDays !== current.durationDays ||
       basePlanId !== current.basePlanId ||
-      offerId !== current.offerId;
+      (current.provider !== CoursePaymentProvider.APP_STORE &&
+        offerId !== current.offerId);
 
     if (identityIsChanging) {
       const referencedOrderCount = await this.providerSnapshotRepository.count({
@@ -1873,11 +1880,23 @@ export class AdminCourseCommerceService {
 
   private validateProviderProductConfiguration(input: {
     provider: CoursePaymentProvider;
+    productId: string;
+    offerId: string | null;
     productType: CourseProviderProductType;
     accessType: CourseAccessType;
     durationDays: number | null;
     basePlanId: string | null;
   }) {
+    if (
+      input.provider === CoursePaymentProvider.APP_STORE &&
+      input.offerId &&
+      this.isCouponProviderMapping(input.productId, null)
+    ) {
+      throw new BadRequestException(
+        'Set the Apple Offer ID on the regular course product, not a coupon_ product.',
+      );
+    }
+
     if (input.accessType === CourseAccessType.LIFETIME) {
       if (
         input.productType !== CourseProviderProductType.NON_CONSUMABLE ||

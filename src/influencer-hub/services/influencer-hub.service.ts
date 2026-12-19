@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Course } from 'src/module-2/courses/entities/course.entity';
+import type { ArchivedCourseAppleOffer } from 'src/module-2/course-commerce/types/course-commerce.type';
 import { StorePackage } from 'src/package-store/entities/store-package.entity';
 import { EntityManager, Repository } from 'typeorm';
 
@@ -648,9 +649,14 @@ export class InfluencerHubService {
   }): Promise<{
     courseId: string;
     couponCode: string;
+    providerProductId?: string;
+    archivedOffer?: ArchivedCourseAppleOffer;
   }> {
+    // Only partner offers are authoritative in the shared mapping table.
+    // Course-owned offers must match the current active Apple product.
     const mappings = await this.mappingRepository.find({
       where: {
+        coupon: { ownerType: InfluencerCouponOwnerType.INFLUENCER },
         productDomain: InfluencerCouponProductDomain.COURSE,
         provider: InfluencerBillingProvider.APP_STORE,
         discountedProviderProductId: params.productId.trim(),
@@ -688,7 +694,7 @@ export class InfluencerHubService {
             : course.couponCode;
 
         if (couponCode && course.price) {
-          await this.resolveCouponForCheckout({
+          const resolution = await this.resolveCouponForCheckout({
             couponCode,
             productDomain: InfluencerCouponProductDomain.COURSE,
             productId: course.id,
@@ -701,11 +707,42 @@ export class InfluencerHubService {
             appStoreOfferType: AppStoreCouponOfferType.OFFER_CODE,
             basePriceEur: course.price,
           });
+          if (
+            resolution.ownerType !== InfluencerCouponOwnerType.PRODUCT ||
+            resolution.providerOfferId !== params.offerId.trim()
+          ) {
+            throw new BadRequestException(
+              'The Apple offer does not match the configured course coupon.',
+            );
+          }
 
           return {
             courseId: course.id,
             couponCode: couponCode.trim().toUpperCase(),
+            providerProductId: providerProduct.id,
           };
+        }
+      }
+
+      // Only verified external redemptions reach this lookup. A retired code
+      // must never become available through the quote or create-order APIs.
+      if (courses.length === 0) {
+        const history: (ArchivedCourseAppleOffer & {
+          courseId: string;
+          providerProductId: string;
+          couponCode: string;
+        })[] = await this.courseRepository.manager.query(
+          `SELECT "courseId", "providerProductId", "couponCode", "offerId",
+                  "accessType", "durationDays", "basePriceEur"
+             FROM course_apple_offer_history
+            WHERE "productId" = $1 AND "offerId" = $2
+            LIMIT 2`,
+          [params.productId.trim(), params.offerId.trim()],
+        );
+        if (history.length === 1) {
+          const { courseId, providerProductId, couponCode, ...archivedOffer } =
+            history[0];
+          return { courseId, providerProductId, couponCode, archivedOffer };
         }
       }
     }
@@ -998,6 +1035,12 @@ export class InfluencerHubService {
       throw new BadRequestException('Coupon code is invalid for this product.');
     }
 
+    const appleCourseOffer =
+      params.productDomain === InfluencerCouponProductDomain.COURSE &&
+      params.provider === InfluencerBillingProvider.APP_STORE &&
+      params.appStoreOfferType === AppStoreCouponOfferType.OFFER_CODE &&
+      params.providerOfferId?.trim();
+
     const coupon = await this.couponRepository.findOne({
       where: {
         couponCode: params.couponCode,
@@ -1005,6 +1048,68 @@ export class InfluencerHubService {
       },
       relations: ['partner', 'providerMappings'],
     });
+
+    if (appleCourseOffer) {
+      const productId = params.regularProviderProductId?.trim();
+      if (!productId || params.regularProviderBasePlanId) {
+        throw new BadRequestException('Invalid Apple course product.');
+      }
+
+      // Concurrent currency quotes can both be the first use of this code.
+      // Keep the coupon for attribution, but never overwrite a partner coupon.
+      let courseCoupon = coupon;
+      if (!courseCoupon) {
+        await this.couponRepository
+          .createQueryBuilder()
+          .insert()
+          .into(InfluencerCoupon)
+          .values({
+            partnerId: null,
+            couponCode: params.couponCode,
+            ownerType: InfluencerCouponOwnerType.PRODUCT,
+            userDiscountPercentage: this.parseCouponPercentage(params.couponCode),
+            influencerSharePercentage: 0,
+            lifetimeAssociationEnabled: false,
+            status: InfluencerCouponStatus.ACTIVE,
+          })
+          .orIgnore()
+          .execute();
+        courseCoupon = await this.couponRepository.findOneBy({
+          couponCode: params.couponCode,
+          ownerType: InfluencerCouponOwnerType.PRODUCT,
+        });
+        if (!courseCoupon) {
+          throw new ConflictException('Course coupon code is unavailable.');
+        }
+      }
+
+      // Same-product Apple offers are derived from the course, never cached
+      // as separate discounted SKUs. The order keeps its own offer snapshot.
+      this.assertCouponActive(courseCoupon);
+      const mapping = this.mappingRepository.create({
+        couponId: courseCoupon.id,
+        productDomain: params.productDomain,
+        courseId: params.productId,
+        storePackageId: null,
+        provider: params.provider,
+        accessType: params.accessType,
+        durationDays: params.durationDays,
+        regularProviderProductId: productId,
+        discountedProviderProductId: productId,
+        regularProviderBasePlanId: null,
+        providerBasePlanId: null,
+        providerOfferId: appleCourseOffer,
+        appStoreOfferType: AppStoreCouponOfferType.OFFER_CODE,
+        isActive: true,
+      });
+      this.assertCouponProviderMapping(mapping);
+      return this.buildResolution({
+        coupon: courseCoupon,
+        mapping,
+        partnerDisplayName: null,
+        basePriceEur: params.basePriceEur,
+      });
+    }
 
     if (!coupon) {
       const regularProviderProductId = params.regularProviderProductId?.trim();
@@ -1124,6 +1229,21 @@ export class InfluencerHubService {
           );
         },
       );
+
+      // A cleared course offer must not fall back to a cached native offer.
+      // Separate legacy discount products have no Apple offer identifier.
+      if (
+        params.productDomain === InfluencerCouponProductDomain.COURSE &&
+        params.provider === InfluencerBillingProvider.APP_STORE &&
+        !params.providerOfferId?.trim() &&
+        matchingMappings.some(
+          (item) => item.appStoreOfferType === AppStoreCouponOfferType.OFFER_CODE,
+        )
+      ) {
+        throw new BadRequestException(
+          'This Apple offer is no longer configured for the course product.',
+        );
+      }
 
       if (matchingMappings.length === 0) {
         const regularProviderProductId =
