@@ -403,7 +403,12 @@ export class StoreWalletService {
 
         let grantedUntil: Date;
 
-        if (verifiedSubscriptionExpiry && verifiedSubscriptionExpiry > now) {
+        if (order.providerSnapshot?.applePackageCoupon &&
+            order.providerTransaction?.verificationPayload?.source === 'app_store_server_api') {
+          // Do not invent another month while Apple lifecycle sync is pending.
+          const expiry = new Date(String(order.providerTransaction.verificationPayload.expiresDate));
+          grantedUntil = expiry > currentExpiry ? expiry : new Date(currentExpiry);
+        } else if (verifiedSubscriptionExpiry && verifiedSubscriptionExpiry > now) {
           grantedUntil =
             verifiedSubscriptionExpiry > currentExpiry
               ? verifiedSubscriptionExpiry

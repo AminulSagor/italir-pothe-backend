@@ -67,6 +67,9 @@ export class StoreOrderProviderSnapshot {
   @Column({ type: 'varchar', length: 32, nullable: true })
   offerType: string | null;
 
+  @Column({ type: 'boolean', default: false })
+  applePackageCoupon: boolean;
+
   @CreateDateColumn({
     type: 'timestamptz',
   })
