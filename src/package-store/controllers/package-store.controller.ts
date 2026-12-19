@@ -162,6 +162,17 @@ export class PackageStoreController {
     });
   }
 
+  @Post('app-store/package-redemption')
+  recoverPackageRedemption(
+    @Body() dto: VerifyStoreAppStorePurchaseDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.packageStoreService.recoverPackageRedemption(
+      this.getUserId(request),
+      dto,
+    );
+  }
+
   @Post('app-store/restore')
   async restoreAppStoreSubscription(
     @Body() dto: RestoreStoreAppStoreSubscriptionDto,

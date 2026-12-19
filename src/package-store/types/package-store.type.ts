@@ -140,6 +140,7 @@ export interface StoreProviderProductResponse {
   productType: StoreProviderProductType;
   basePlanId: string | null;
   offerId: string | null;
+  appleCouponOfferId?: string | null;
   isActive: boolean;
 }
 
@@ -162,6 +163,8 @@ export interface StorePackageResponse {
   protectionDurationDays: number | null;
 
   couponEnabled: boolean;
+  appleCouponEnabled?: boolean;
+  appleCouponOfferId?: string;
   couponCode: string | null;
 
   sortOrder: number;

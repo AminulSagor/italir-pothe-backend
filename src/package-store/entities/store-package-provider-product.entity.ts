@@ -59,6 +59,9 @@ export class StorePackageProviderProduct {
   })
   offerId: string | null;
 
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  appleCouponOfferId: string | null;
+
   @Column({
     type: 'boolean',
     default: true,

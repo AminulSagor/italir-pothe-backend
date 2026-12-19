@@ -791,6 +791,9 @@ export class PackageStoreService {
     const productId = dto.productId.trim();
     const basePlanId = dto.basePlanId?.trim() || null;
     const offerId = dto.offerId?.trim() || null;
+    const appleCouponOfferId = this.validateAppleCouponMapping(
+      storePackage, dto.provider, productId, dto.appleCouponOfferId,
+    );
 
     this.validateProviderProductConfiguration(storePackage, {
       provider: dto.provider,
@@ -835,6 +838,7 @@ export class PackageStoreService {
             productType: dto.productType,
             basePlanId,
             offerId,
+            appleCouponOfferId,
             isActive: dto.isActive ?? true,
           }),
         );
@@ -859,7 +863,7 @@ export class PackageStoreService {
     });
 
     return {
-      items: items.map((item) => this.mapProviderProduct(item)),
+      items: items.map((item) => this.mapProviderProduct(item, true)),
     };
   }
 
@@ -975,6 +979,12 @@ export class PackageStoreService {
       current.productType = productType;
       current.basePlanId = basePlanId;
       current.offerId = offerId;
+      current.appleCouponOfferId = this.validateAppleCouponMapping(
+        storePackage, current.provider, productId,
+        dto.appleCouponOfferId === undefined
+          ? current.appleCouponOfferId
+          : dto.appleCouponOfferId,
+      );
       current.isActive = isActive;
 
       await repository.save(current);
@@ -1391,7 +1401,12 @@ export class PackageStoreService {
     let quote: StoreQuote;
     let storeProduct = this.mapProviderProduct(providerProduct);
 
-    if (query.couponCode?.trim()) {
+    if (query.appleCouponCode?.trim()) {
+      this.requireApplePackageOffer(storePackage, providerProduct, query.couponCode);
+      quote = await this.calculateStoreQuote(storePackage, currency, query.appleCouponCode);
+      // Redemption codes use the regular SKU, never a signed promotional price.
+      storeProduct = { ...storeProduct, offerId: null };
+    } else if (query.couponCode?.trim()) {
       if (storePackage.packageType === StorePackageType.AD_FREE) {
         throw new BadRequestException(
           'Ad-Free subscriptions do not support coupons.',
@@ -1480,7 +1495,11 @@ export class PackageStoreService {
   // Order creation and checkout
   // =========================================================
 
-  async createOrder(userId: string, dto: CreateStoreOrderDto) {
+  async createOrder(
+    userId: string,
+    dto: CreateStoreOrderDto,
+    verifiedRedemptionOffer?: string,
+  ) {
     const existingOrder = await this.orderRepository.findOne({
       where: {
         userId,
@@ -1506,12 +1525,14 @@ export class PackageStoreService {
 
     if (existingOrder) {
       if (
+        Boolean(existingOrder.providerSnapshot?.applePackageCoupon) !==
+          Boolean(dto.appleCouponCode?.trim()) ||
         existingOrder.packageId !== dto.packageId ||
         existingOrder.payment?.provider !== dto.paymentProvider ||
         existingOrder.providerSnapshot?.productId !== dto.productId ||
         existingOrder.pricing?.paymentCurrency !== selectedCurrency ||
         (existingOrder.pricing?.couponCode ?? null) !==
-          (dto.couponCode?.trim().toUpperCase() ?? null)
+          ((dto.appleCouponCode || dto.couponCode)?.trim().toUpperCase() ?? null)
       ) {
         throw new ConflictException(
           'The idempotency key is already assigned to another order request.',
@@ -1539,7 +1560,10 @@ export class PackageStoreService {
     }
 
     const storePackage = await this.getPublishedPackage(dto.packageId);
-    await this.assertMonthlyStreakPurchaseAllowed(userId, storePackage);
+    // An already-paid redemption must not be blocked by an abandoned checkout.
+    if (!verifiedRedemptionOffer) {
+      await this.assertMonthlyStreakPurchaseAllowed(userId, storePackage);
+    }
     await this.assertAdFreePurchaseAllowed(
       userId,
       storePackage,
@@ -1569,7 +1593,21 @@ export class PackageStoreService {
     let couponResolution: InfluencerCheckoutCouponResolution | null = null;
     let quote: StoreQuote;
 
-    if (dto.couponCode?.trim()) {
+    if (dto.appleCouponCode?.trim()) {
+      if (checkoutProductId !== regularProviderProduct.productId) {
+        throw new BadRequestException('Apple coupon product mismatch.');
+      }
+      checkoutOfferId = this.requireApplePackageOffer(
+        storePackage, regularProviderProduct, dto.couponCode,
+      );
+      if (verifiedRedemptionOffer && checkoutOfferId !== verifiedRedemptionOffer) {
+        throw new ConflictException('Apple offer changed during recovery.');
+      }
+      checkoutOfferType = AppStoreCouponOfferType.OFFER_CODE;
+      quote = await this.calculateStoreQuote(
+        storePackage, selectedCurrency, dto.appleCouponCode,
+      );
+    } else if (dto.couponCode?.trim()) {
       couponResolution =
         await this.influencerHubService.resolveCouponForCheckout({
           couponCode: dto.couponCode,
@@ -1696,6 +1734,7 @@ export class PackageStoreService {
           basePlanId: checkoutBasePlanId,
           offerId: checkoutOfferId,
           offerType: checkoutOfferType,
+          applePackageCoupon: !!dto.appleCouponCode?.trim(),
         }),
       );
 
@@ -2260,6 +2299,60 @@ export class PackageStoreService {
     };
   }
 
+  // Only an authenticated, explicitly confirmed redemption may create an
+  // order after purchase. Never accept a client-supplied package or price.
+  async recoverPackageRedemption(userId: string, dto: VerifyStoreAppStorePurchaseDto) {
+    const provider = StorePaymentProvider.APP_STORE;
+    const verified = await this.appStoreBillingService.verifyTransaction({
+      signedTransactionInfo: dto.signedTransactionInfo,
+      expectedTransactionId: dto.transactionId,
+      expectedProductId: dto.productId,
+      expectedType: null,
+    });
+    const offer = verified.decoded.offerIdentifier;
+    if (!offer || verified.decoded.offerType !== OfferType.OFFER_CODE ||
+        !verified.purchaseDate || verified.appAccountToken ||
+        verified.originalTransactionId !== verified.transactionId) {
+      throw new BadRequestException('Only original, unlinked Apple package codes are eligible.');
+    }
+
+    const previous = await this.orderProviderTransactionRepository.findOne({
+      where: { provider, providerTransactionId: verified.transactionId },
+    });
+    let orderId = previous?.orderId;
+    if (!orderId) {
+      const mapping = await this.providerProductRepository.findOne({
+        where: { provider, productId: verified.productId, appleCouponOfferId: offer, isActive: true },
+      });
+      if (!mapping) throw new BadRequestException('Unknown Apple package offer.');
+      const pack = await this.getPublishedPackage(mapping.packageId);
+      const code = pack.commerce.couponCode;
+      const expected = mapping.productType === StoreProviderProductType.SUBSCRIPTION
+        ? Type.AUTO_RENEWABLE_SUBSCRIPTION : Type.CONSUMABLE;
+      if (!code || !pack.commerce.couponsEnabled ||
+          !this.supportsApplePackageCoupon(pack) || verified.type !== expected ||
+          this.requireActiveProviderProduct(pack, provider).id !== mapping.id) {
+        throw new BadRequestException('Ineligible Apple package offer.');
+      }
+      const created = await this.createOrder(userId, {
+        packageId: pack.id,
+        paymentProvider: provider,
+        productId: mapping.productId,
+        appleCouponCode: code,
+        idempotencyKey: randomUUID(),
+      }, offer);
+      orderId = created.id;
+    }
+    const order = await this.getOwnedOrderGraph(userId, orderId);
+    if (!order.providerSnapshot.applePackageCoupon ||
+        order.providerSnapshot.offerId !== offer ||
+        order.providerSnapshot.productId !== verified.productId ||
+        order.providerSnapshot.provider !== provider) {
+      throw new ConflictException('Transaction does not match the Apple package order.');
+    }
+    return this.deliverApplePurchase(order, verified, true);
+  }
+
   async verifyAppStorePurchase(params: {
     userId: string;
     orderId: string;
@@ -2326,6 +2419,14 @@ export class PackageStoreService {
           ? Type.CONSUMABLE
           : Type.NON_CONSUMABLE;
 
+    const codeRedemption = order.providerSnapshot.applePackageCoupon;
+    if (codeRedemption && (
+      order.providerSnapshot.offerType !== AppStoreCouponOfferType.OFFER_CODE ||
+      !order.providerSnapshot.offerId
+    )) {
+      throw new BadRequestException('Missing Apple package coupon mapping.');
+    }
+
     const verified = await this.appStoreBillingService.verifyTransaction({
       signedTransactionInfo: params.dto.signedTransactionInfo,
 
@@ -2333,7 +2434,7 @@ export class PackageStoreService {
 
       expectedProductId: order.providerSnapshot.productId,
 
-      expectedAppAccountToken: order.id,
+      expectedAppAccountToken: codeRedemption ? null : order.id,
 
       expectedType,
 
@@ -2342,12 +2443,35 @@ export class PackageStoreService {
         order.providerSnapshot.offerType ===
         AppStoreCouponOfferType.PROMOTIONAL_OFFER
           ? OfferType.PROMOTIONAL_OFFER
-          : null,
+          : codeRedemption ? OfferType.OFFER_CODE : null,
     });
 
-    const tokenHash = this.appStoreBillingService.hash(
-      verified.originalTransactionId,
-    );
+    if (codeRedemption) {
+      // A redemption sheet can omit the token. Never accept a conflicting
+      // token or a transaction from before this checkout (allow clock skew).
+      const purchasedAt = verified.decoded.purchaseDate;
+      if (
+        (verified.appAccountToken &&
+          verified.appAccountToken.toLowerCase() !== order.id.toLowerCase()) ||
+        !purchasedAt || purchasedAt < order.createdAt.getTime() - 60_000
+      ) {
+        throw new BadRequestException('Apple purchase does not match this checkout.');
+      }
+    }
+    return this.deliverApplePurchase(order, verified);
+  }
+
+  private async deliverApplePurchase(
+    order: StoreOrder,
+    verified: Awaited<ReturnType<AppStoreBillingService['verifyTransaction']>>,
+    externalRedemption = false,
+  ) {
+    if (order.providerSnapshot.applePackageCoupon &&
+        order.providerSnapshot.productType === StoreProviderProductType.SUBSCRIPTION &&
+        (verified.transactionId !== verified.originalTransactionId || !verified.decoded.expiresDate)) {
+      throw new BadRequestException('Expected an initial Apple subscription purchase.');
+    }
+    const tokenHash = this.appStoreBillingService.hash(verified.originalTransactionId);
 
     await this.markProviderTransactionVerified({
       order,
@@ -2369,9 +2493,8 @@ export class PackageStoreService {
     });
 
     const completion = await this.completeOrder({
-      userId: params.userId,
-
-      orderId: params.orderId,
+      userId: order.userId,
+      orderId: order.id,
 
       provider: StorePaymentProvider.APP_STORE,
 
@@ -2383,7 +2506,9 @@ export class PackageStoreService {
       StoreProviderProductType.SUBSCRIPTION
     ) {
       const subscriptionLifecycle =
-        await this.appStoreSubscriptionLifecycleService.registerInitialPurchase(
+        externalRedemption
+          ? await this.syncRecoveredStreak(order, verified.originalTransactionId, verified.environment)
+          : await this.appStoreSubscriptionLifecycleService.registerInitialPurchase(
           {
             initialOrderId: order.id,
 
@@ -2427,6 +2552,77 @@ export class PackageStoreService {
         finishTransactionOnDevice: true,
       },
     };
+  }
+
+  private async syncRecoveredStreak(
+    order: StoreOrder,
+    original: string,
+    environment: Environment | string,
+  ) {
+    const state = await this.appStoreBillingService.getCurrentSubscriptionState({
+      originalTransactionId: original, environment,
+    });
+    if (state.transaction.originalTransactionId !== original ||
+        state.transaction.productId !== order.providerSnapshot.productId) {
+      throw new ConflictException('Apple subscription identity mismatch.');
+    }
+    return this.appStoreSubscriptionLifecycleService.restoreVerifiedSubscription({
+      initialOrderId: order.id,
+      userId: order.userId,
+      transaction: state.transaction,
+      renewalInfo: state.renewalInfo,
+      appleStatus: state.status,
+    });
+  }
+
+  // Completed orders are the durable retry queue. A successful subscription
+  // sync removes the order from this query, even after a server restart.
+  private repairingAppleCoupons = false;
+
+  @Cron('*/5 * * * *', { name: 'recover-apple-package-subscriptions' })
+  async repairAppleCouponSubscriptions(): Promise<void> {
+    if (this.repairingAppleCoupons || !this.appStoreBillingService.isRealVerificationEnabled()) return;
+    this.repairingAppleCoupons = true;
+    try {
+      const orders = await this.orderRepository.createQueryBuilder('o')
+        .innerJoinAndSelect('o.providerSnapshot', 'p')
+        .innerJoinAndSelect('o.providerTransaction', 't')
+        .innerJoin('o.snapshot', 'pack')
+        .leftJoin(StoreSubscription, 'sub', 'sub.initialOrderId = o.id')
+        .where('o.status = :completed', { completed: StoreOrderStatus.COMPLETED })
+        .andWhere('p.provider = :apple AND p.applePackageCoupon = true', {
+          apple: StorePaymentProvider.APP_STORE,
+        })
+        .andWhere('pack.packageType = :streak AND pack.billingModel = :monthly', {
+          streak: StorePackageType.STREAK_FREEZE, monthly: StoreBillingModel.MONTHLY,
+        })
+        .andWhere('t.verificationStatus = :verified AND sub.id IS NULL', {
+          verified: StoreProviderVerificationStatus.VERIFIED,
+        })
+        .andWhere('t.verifiedAt < :cutoff', { cutoff: new Date(Date.now() - 60_000) })
+        .orderBy('RANDOM()')
+        .limit(25)
+        .getMany();
+
+      for (const order of orders) {
+        const tx = order.providerTransaction;
+        const original = tx.verificationPayload?.originalTransactionId;
+        if (typeof original !== 'string' || !original ||
+            this.appStoreBillingService.hash(original) !== tx.tokenHash) continue;
+        try {
+          await this.syncRecoveredStreak(
+            order, original,
+            tx.environment === StoreProviderEnvironment.PRODUCTION
+              ? Environment.PRODUCTION : Environment.SANDBOX,
+          );
+          this.proEntitlementRealtime?.notifyUser(order.userId, 'store_subscription_changed');
+        } catch {
+          this.logger.warn(`Apple subscription recovery will retry order ${order.id}`);
+        }
+      }
+    } finally {
+      this.repairingAppleCoupons = false;
+    }
   }
 
   async restoreAppStoreSubscription(params: {
@@ -2525,6 +2721,7 @@ export class PackageStoreService {
         params.dto.pendingOrderId?.trim() === initialOrder.id;
       if (isOfferCodeRecovery) {
         if (
+          initialOrder.providerSnapshot.applePackageCoupon ||
           initialOrder.providerSnapshot.offerType !==
             AppStoreCouponOfferType.OFFER_CODE ||
           !initialOrder.providerSnapshot.offerId ||
@@ -4364,6 +4561,45 @@ export class PackageStoreService {
     }
   }
 
+  private supportsApplePackageCoupon(pack: StorePackage): boolean {
+    if (pack.packageType === StorePackageType.STREAK_FREEZE) {
+      return pack.commerce.billingModel === StoreBillingModel.MONTHLY &&
+        pack.entitlement.streakProtectionMode === StreakProtectionMode.MONTHLY_UNLIMITED;
+    }
+    return pack.commerce.billingModel === StoreBillingModel.ONE_TIME &&
+      (pack.packageType === StorePackageType.AI_BUNDLE ||
+        pack.packageType === StorePackageType.CV_CREDIT);
+  }
+
+  private validateAppleCouponMapping(
+    pack: StorePackage,
+    provider: StorePaymentProvider,
+    productId: string,
+    value?: string | null,
+  ): string | null {
+    const id = value?.trim() || null;
+    if (id && (provider !== StorePaymentProvider.APP_STORE ||
+      !this.supportsApplePackageCoupon(pack) ||
+      this.isCouponProviderProductId(productId))) {
+      throw new BadRequestException('Use a regular Apple AI, CV or monthly Streak product.');
+    }
+    return id;
+  }
+
+  private requireApplePackageOffer(
+    pack: StorePackage,
+    product: StorePackageProviderProduct,
+    otherCoupon?: string,
+  ): string {
+    const id = this.validateAppleCouponMapping(
+      pack, product.provider, product.productId, product.appleCouponOfferId,
+    );
+    if (!id || otherCoupon?.trim()) {
+      throw new BadRequestException('Select one valid Apple package coupon.');
+    }
+    return id;
+  }
+
   private isCouponProviderProductId(productId: string): boolean {
     return productId.trim().toLowerCase().startsWith('coupon_');
   }
@@ -4451,7 +4687,7 @@ export class PackageStoreService {
       providerProductId,
     );
 
-    return this.mapProviderProduct(providerProduct);
+    return this.mapProviderProduct(providerProduct, true);
   }
 
   // =========================================================
@@ -4826,6 +5062,14 @@ export class PackageStoreService {
       streakProtectionMode: storePackage.entitlement.streakProtectionMode,
       protectionDurationDays: storePackage.entitlement.protectionDurationDays,
       couponEnabled: storePackage.commerce.couponsEnabled,
+      ...(selectedProvider === StorePaymentProvider.APP_STORE && {
+        ...(selectedProduct?.appleCouponOfferId && this.supportsApplePackageCoupon(storePackage)
+          ? { appleCouponOfferId: selectedProduct.appleCouponOfferId }
+          : {}),
+        appleCouponEnabled: !!selectedProduct?.appleCouponOfferId &&
+          storePackage.commerce.couponsEnabled &&
+          this.supportsApplePackageCoupon(storePackage),
+      }),
       couponCode: includePrivateFields
         ? storePackage.commerce.couponCode
         : null,
@@ -4853,7 +5097,7 @@ export class PackageStoreService {
 
           return right.createdAt.getTime() - left.createdAt.getTime();
         })
-        .map((item) => this.mapProviderProduct(item)),
+        .map((item) => this.mapProviderProduct(item, true)),
       status: storePackage.status,
       publishedAt: storePackage.publishedAt,
       archivedAt: storePackage.archivedAt,
@@ -4864,8 +5108,10 @@ export class PackageStoreService {
 
   private mapProviderProduct(
     providerProduct: StorePackageProviderProduct,
+    admin = false,
   ): StoreProviderProductResponse {
     return {
+      ...(admin && { appleCouponOfferId: providerProduct.appleCouponOfferId }),
       id: providerProduct.id,
       provider: providerProduct.provider,
       productId: providerProduct.productId,

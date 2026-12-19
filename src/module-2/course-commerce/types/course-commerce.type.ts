@@ -63,6 +63,13 @@ export enum CourseAccessType {
   TIME_LIMITED = 'time_limited',
 }
 
+export interface ArchivedCourseAppleOffer {
+  offerId: string;
+  accessType: CourseAccessType;
+  durationDays: number | null;
+  basePriceEur: string;
+}
+
 export enum CommerceSortOrder {
   ASC = 'ASC',
   DESC = 'DESC',

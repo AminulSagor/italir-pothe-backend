@@ -34,6 +34,7 @@ import { FOREX_RATE_PROVIDER } from '../providers/forex-rate-provider';
 import type { ForexRateProvider } from '../providers/forex-rate-provider';
 import {
   CommerceCurrency,
+  type ArchivedCourseAppleOffer,
   CourseAccessType,
   CourseEnrollmentStatus,
   CoursePaymentAttemptStatus,
@@ -68,6 +69,7 @@ import {
 import {
   InfluencerBillingProvider,
   InfluencerCouponAccessType,
+  InfluencerCouponOwnerType,
   InfluencerCouponProductDomain,
   InfluencerOrderDomain,
   AppStoreCouponOfferType,
@@ -438,6 +440,16 @@ export class CourseCommerceService {
   }
 
   async createOrder(userId: string, dto: CreateCoursePurchaseOrderDto) {
+    return this.createCourseOrder(userId, dto);
+  }
+
+  // The archive is supplied only by the verified StoreKit recovery path.
+  // Keep it outside the client-controlled order DTO.
+  private async createCourseOrder(
+    userId: string,
+    dto: CreateCoursePurchaseOrderDto,
+    archivedOffer?: ArchivedCourseAppleOffer,
+  ) {
     const course = await this.getPublishedCourse(dto.courseId);
 
     if (course.isFree) {
@@ -522,7 +534,38 @@ export class CourseCommerceService {
     const selectedCurrency = dto.currency ?? CommerceCurrency.EUR;
     let quote: CalculatedCourseQuote;
 
-    if (dto.couponCode?.trim()) {
+    if (archivedOffer) {
+      if (
+        dto.paymentProvider !== CoursePaymentProvider.APP_STORE ||
+        !dto.couponCode ||
+        regularProviderProduct.id !== dto.providerProductId ||
+        regularProviderProduct.productId !== checkoutProductId ||
+        regularProviderProduct.accessType !== archivedOffer.accessType ||
+        regularProviderProduct.durationDays !== archivedOffer.durationDays
+      ) {
+        throw new ConflictException(
+          'The archived Apple offer does not match this course access option.',
+        );
+      }
+      checkoutOfferId = archivedOffer.offerId;
+      const percentage = this.parseCouponPercentage(dto.couponCode);
+      const amounts = calculatePercentageDiscount({
+        baseAmount: normalizeMoney(archivedOffer.basePriceEur),
+        percentage,
+      });
+      quote = {
+        couponCode: dto.couponCode,
+        basePriceEur: amounts.baseAmount,
+        discountPercentage: percentage,
+        discountAmountEur: amounts.discountAmount,
+        payableAmountEur: amounts.payableAmount,
+        selectedCurrency: CommerceCurrency.EUR,
+        forexRate: null,
+        originalAmount: amounts.baseAmount,
+        discountAmount: amounts.discountAmount,
+        payableAmount: amounts.payableAmount,
+      };
+    } else if (dto.couponCode?.trim()) {
       couponResolution =
         await this.influencerHubService.resolveCouponForCheckout({
           couponCode: dto.couponCode,
@@ -1346,16 +1389,47 @@ export class CourseCommerceService {
           },
         );
 
-      const created = await this.createOrder(params.userId, {
-        courseId: redemption.courseId,
-        paymentProvider: CoursePaymentProvider.APP_STORE,
-        productId: discovered.productId,
-        currency: CommerceCurrency.EUR,
-        idempotencyKey: randomUUID(),
-        couponCode: redemption.couponCode,
-      });
+      if (redemption.archivedOffer) {
+        const expectedType =
+          redemption.archivedOffer.accessType === CourseAccessType.TIME_LIMITED
+            ? Type.NON_RENEWING_SUBSCRIPTION
+            : Type.NON_CONSUMABLE;
+        if (discovered.type !== expectedType) {
+          throw new BadRequestException('Apple offer product type mismatch.');
+        }
+      }
 
-      order = await this.getOwnedOrder(params.userId, created.id);
+      if (redemption.archivedOffer && discovered.appAccountToken) {
+        order = await this.getOwnedOrder(
+          params.userId,
+          discovered.appAccountToken,
+        );
+        this.assertConfirmableProvider(order, CoursePaymentProvider.APP_STORE);
+        if (
+          order.courseId !== redemption.courseId ||
+          order.providerSnapshot.productId !== discovered.productId ||
+          order.providerSnapshot.offerId !== redemption.archivedOffer.offerId ||
+          order.providerSnapshot.accessType !== redemption.archivedOffer.accessType ||
+          order.providerSnapshot.durationDays !== redemption.archivedOffer.durationDays
+        ) {
+          throw new ConflictException('Apple offer order binding mismatch.');
+        }
+      } else {
+        const created = await this.createCourseOrder(
+          params.userId,
+          {
+            courseId: redemption.courseId,
+            paymentProvider: CoursePaymentProvider.APP_STORE,
+            productId: discovered.productId,
+            providerProductId: redemption.providerProductId,
+            currency: CommerceCurrency.EUR,
+            idempotencyKey: randomUUID(),
+            couponCode: redemption.couponCode,
+          },
+          redemption.archivedOffer,
+        );
+        order = await this.getOwnedOrder(params.userId, created.id);
+      }
     }
 
     if (!order.couponCodeSnapshot || !order.providerSnapshot.offerId) {
@@ -2811,6 +2885,19 @@ export class CourseCommerceService {
     if (!providerProduct) {
       throw new BadRequestException(
         'The configured discounted store mapping is unavailable for this purchase option.',
+      );
+    }
+
+    // A previously resolved course coupon can retain a cleared Apple offer.
+    // Only the current regular product can authorize it for a new checkout.
+    if (
+      provider === CoursePaymentProvider.APP_STORE &&
+      resolution.ownerType === InfluencerCouponOwnerType.PRODUCT &&
+      resolution.providerOfferId &&
+      resolution.providerOfferId !== providerProduct.offerId
+    ) {
+      throw new BadRequestException(
+        'This Apple offer is no longer configured for the course product.',
       );
     }
 

@@ -70,6 +70,12 @@ export class CreateStoreProviderProductDto {
   offerId?: string;
 
   @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(255)
+  appleCouponOfferId?: string;
+
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
 }
@@ -276,6 +282,12 @@ export class UpdateStoreProviderProductDto {
   offerId?: string | null;
 
   @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(255)
+  appleCouponOfferId?: string | null;
+
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
 }
@@ -460,6 +472,12 @@ export class StorePackageQuoteQueryDto {
   @IsString()
   @MaxLength(80)
   couponCode?: string;
+
+  @IsOptional()
+  @Transform(upper)
+  @IsString()
+  @MaxLength(80)
+  appleCouponCode?: string;
 }
 
 export class CreateStoreOrderDto {
@@ -491,6 +509,12 @@ export class CreateStoreOrderDto {
   @IsString()
   @MaxLength(80)
   couponCode?: string;
+
+  @IsOptional()
+  @Transform(upper)
+  @IsString()
+  @MaxLength(80)
+  appleCouponCode?: string;
 }
 
 export class VerifyStoreGooglePlayPurchaseDto {
