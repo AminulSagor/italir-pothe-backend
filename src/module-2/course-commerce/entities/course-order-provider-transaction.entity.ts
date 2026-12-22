@@ -108,6 +108,26 @@ export class CourseOrderProviderTransaction {
   })
   verificationPayload: Record<string, unknown> | null;
 
+  /**
+   * The amount Apple reports in currency milliunits (1000 = one currency
+   * unit). Kept separate from the EUR/BDT checkout quote so localized App
+   * Store charges remain exact and auditable.
+   */
+  @Column({
+    type: 'numeric',
+    precision: 20,
+    scale: 0,
+    nullable: true,
+  })
+  providerPriceMilliunits: string | null;
+
+  @Column({
+    type: 'varchar',
+    length: 3,
+    nullable: true,
+  })
+  providerCurrency: string | null;
+
   @CreateDateColumn({
     type: 'timestamptz',
   })

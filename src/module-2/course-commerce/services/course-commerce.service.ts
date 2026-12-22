@@ -1302,6 +1302,10 @@ export class CourseCommerceService {
 
       providerTransactionId: verified.transactionId,
 
+      providerPriceMilliunits: verified.priceMilliunits,
+
+      providerCurrency: verified.currency,
+
       environment:
         verified.environment === Environment.PRODUCTION
           ? CourseProviderEnvironment.PRODUCTION
@@ -1459,6 +1463,8 @@ export class CourseCommerceService {
         verified.originalTransactionId,
       ),
       providerTransactionId: verified.transactionId,
+      providerPriceMilliunits: verified.priceMilliunits,
+      providerCurrency: verified.currency,
       environment:
         verified.environment === Environment.PRODUCTION
           ? CourseProviderEnvironment.PRODUCTION
@@ -1543,6 +1549,8 @@ export class CourseCommerceService {
       order,
       tokenHash,
       providerTransactionId: verified.transactionId,
+      providerPriceMilliunits: verified.priceMilliunits,
+      providerCurrency: verified.currency,
       environment:
         verified.environment === Environment.PRODUCTION
           ? CourseProviderEnvironment.PRODUCTION
@@ -2082,7 +2090,27 @@ export class CourseCommerceService {
     providerTransactionId: string;
     environment: CourseProviderEnvironment;
     payload: Record<string, unknown>;
+    providerPriceMilliunits?: number | null;
+    providerCurrency?: string | null;
   }) {
+    const providerPriceMilliunits = params.providerPriceMilliunits;
+    if (
+      providerPriceMilliunits != null &&
+      (!Number.isSafeInteger(providerPriceMilliunits) ||
+        providerPriceMilliunits < 0)
+    ) {
+      throw new BadRequestException(
+        'Verified provider price must be non-negative integer milliunits.',
+      );
+    }
+    const providerCurrency =
+      params.providerCurrency?.trim().toUpperCase() || null;
+    if (providerCurrency && !/^[A-Z]{3}$/.test(providerCurrency)) {
+      throw new BadRequestException(
+        'Verified provider currency must be a three-letter ISO code.',
+      );
+    }
+
     await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(CourseOrderProviderTransaction);
 
@@ -2176,6 +2204,26 @@ export class CourseCommerceService {
           );
         }
 
+        let updated = false;
+        if (
+          providerPriceMilliunits != null &&
+          transaction.providerPriceMilliunits !==
+            String(providerPriceMilliunits)
+        ) {
+          transaction.providerPriceMilliunits = String(providerPriceMilliunits);
+          updated = true;
+        }
+        if (
+          providerCurrency &&
+          transaction.providerCurrency !== providerCurrency
+        ) {
+          transaction.providerCurrency = providerCurrency;
+          updated = true;
+        }
+        if (updated) {
+          await repository.save(transaction);
+        }
+
         return;
       }
 
@@ -2186,6 +2234,11 @@ export class CourseCommerceService {
         CourseProviderVerificationStatus.VERIFIED;
       transaction.verifiedAt = new Date();
       transaction.verificationPayload = params.payload;
+      transaction.providerPriceMilliunits =
+        providerPriceMilliunits == null
+          ? null
+          : String(providerPriceMilliunits);
+      transaction.providerCurrency = providerCurrency;
 
       await repository.save(transaction);
     });
