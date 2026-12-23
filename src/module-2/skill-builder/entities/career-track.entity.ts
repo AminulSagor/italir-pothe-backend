@@ -41,6 +41,26 @@ export class CareerTrack {
   @Column({ type: 'uuid', nullable: true })
   theoryResourceFileId: string | null;
 
+  /** The interview guide is offered to learners only when it has a title. */
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  interviewTitle: string | null;
+
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  interviewSubtitleBn: string | null;
+
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  interviewHeading: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  interviewDescriptionBn: string | null;
+
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  interviewVideoTitle: string | null;
+
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  interviewVideoFileId: string | null;
+
   @Column({
     type: 'enum',
     enum: CareerTrackStatus,

@@ -25,6 +25,7 @@ import {
   ModuleQueryDto,
   SentenceQueryDto,
   UpdateCareerTrackDto,
+  UpdateCareerTrackInterviewDto,
   UpdateCareerTrackResourcesDto,
   UpdateSkillBuilderModuleDto,
   UpdateSkillBuilderSentenceDto,
@@ -79,6 +80,19 @@ export class AdminSkillBuilderController {
     @Body() dto: UpdateCareerTrackResourcesDto,
   ) {
     return this.adminSkillBuilderService.updateResources(trackId, dto);
+  }
+
+  @Patch('career-tracks/:trackId/interview')
+  async updateInterview(
+    @Param('trackId') trackId: string,
+    @Body() dto: UpdateCareerTrackInterviewDto,
+  ) {
+    return this.adminSkillBuilderService.updateInterview(trackId, dto);
+  }
+
+  @Post('career-tracks/:trackId/interview-module')
+  async openInterviewModule(@Param('trackId') trackId: string) {
+    return this.adminSkillBuilderService.openInterviewModule(trackId);
   }
 
   @Delete('career-tracks/:trackId/intro-video')

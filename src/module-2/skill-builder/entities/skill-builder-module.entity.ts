@@ -38,6 +38,18 @@ export class SkillBuilderModuleEntity {
   @Column({ type: 'integer', default: 0 })
   sortOrder: number;
 
+  /**
+   * Marks the module holding a track's interview sentences. It is never listed
+   * or counted with the job modules.
+   */
+  @Column({ type: 'boolean', default: false })
+  isInterview: boolean;
+
+  /** PDF guide of this module, uploaded by the admin. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  theoryResourceFileId: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

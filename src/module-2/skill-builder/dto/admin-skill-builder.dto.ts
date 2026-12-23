@@ -104,6 +104,37 @@ export class UpdateCareerTrackDto {
   sortOrder?: number;
 }
 
+export class UpdateCareerTrackInterviewDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  interviewTitle?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  interviewSubtitleBn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  interviewHeading?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  interviewDescriptionBn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  interviewVideoTitle?: string | null;
+
+  @IsOptional()
+  @IsUUID()
+  interviewVideoFileId?: string | null;
+}
+
 export class UpdateCareerTrackResourcesDto {
   @IsOptional()
   @IsUUID()
@@ -152,6 +183,10 @@ export class CreateSkillBuilderModuleDto {
   @IsInt()
   @Min(0)
   sortOrder?: number;
+
+  @IsOptional()
+  @IsUUID()
+  theoryResourceFileId?: string | null;
 }
 
 export class UpdateSkillBuilderModuleDto {
@@ -170,6 +205,10 @@ export class UpdateSkillBuilderModuleDto {
   @IsInt()
   @Min(0)
   sortOrder?: number;
+
+  @IsOptional()
+  @IsUUID()
+  theoryResourceFileId?: string | null;
 }
 
 export class ModuleQueryDto {

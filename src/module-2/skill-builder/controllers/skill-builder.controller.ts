@@ -53,6 +53,11 @@ export class SkillBuilderController {
     return this.skillBuilderService.getCareerTrackVideoAccess(trackId);
   }
 
+  @Get('career-tracks/:trackId/interview-video-access')
+  async getInterviewVideoAccess(@Param('trackId') trackId: string) {
+    return this.skillBuilderService.getInterviewVideoAccess(trackId);
+  }
+
   @Post('career-tracks/:trackId/video-progress')
   async recordCareerTrackVideoProgress(
     @Param('trackId') trackId: string,
