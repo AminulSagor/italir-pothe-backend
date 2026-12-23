@@ -207,8 +207,18 @@ export class AdminSkillBuilderService {
     const sentenceCountByModuleId =
       await this.countSentencesByModule(moduleIds);
 
+    const interviewModule = await this.moduleRepository.findOne({
+      where: {
+        careerTrackId: track.id,
+        isInterview: true,
+        status: SkillBuilderModuleStatus.ACTIVE,
+      },
+      select: ['id'],
+    });
+
     return {
       ...track,
+      interviewModuleId: interviewModule?.id ?? null,
       introVideo: await this.buildFileResponse(track.introVideoFileId),
       theoryResource: await this.buildFileResponse(track.theoryResourceFileId),
       interviewVideo: await this.buildFileResponse(track.interviewVideoFileId),

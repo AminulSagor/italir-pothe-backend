@@ -267,18 +267,6 @@ export class SkillBuilderService {
     return this.filesService.getVideoPlaybackAccess(track.introVideoFileId);
   }
 
-  async getInterviewVideoAccess(trackId: string) {
-    const track = await this.findPublishedTrackOrFail(trackId);
-
-    if (!track.interviewTitle || !track.interviewVideoFileId) {
-      throw new NotFoundException(
-        'This career track does not have an interview video.',
-      );
-    }
-
-    return this.filesService.getVideoPlaybackAccess(track.interviewVideoFileId);
-  }
-
   async recordCareerTrackVideoProgress(params: {
     userId: string;
     trackId: string;
@@ -421,6 +409,9 @@ export class SkillBuilderService {
         subtitleBn: moduleItem.subtitleBn,
         learnedSentences: learnedInModule,
         totalSentences: totalInModule,
+        theoryResource: await this.buildFileResponse(
+          moduleItem.theoryResourceFileId,
+        ),
       },
       items: await Promise.all(
         sentences.map(async (sentence) => ({
@@ -553,7 +544,6 @@ export class SkillBuilderService {
       heading: track.interviewHeading,
       descriptionBn: track.interviewDescriptionBn,
       videoTitle: track.interviewVideoTitle,
-      videoFileId: track.interviewVideoFileId,
       module: moduleItem
         ? {
             id: moduleItem.id,
