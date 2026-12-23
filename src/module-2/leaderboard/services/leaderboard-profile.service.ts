@@ -55,6 +55,18 @@ export class LeaderboardProfileService {
     return this.profileRepository.save(profile);
   }
 
+  /**
+   * Read-only XP lookup. Unlike getProfile, this never creates or updates a
+   * profile, so it is safe to call from frequently loaded screens.
+   */
+  async findTotalXp(userId: string): Promise<number> {
+    const profile = await this.profileRepository.findOne({
+      where: { userId },
+    });
+
+    return profile?.totalXp ?? 0;
+  }
+
   async getProfile(userId: string): Promise<LeaderboardProfile> {
     return this.ensureProfile(userId);
   }

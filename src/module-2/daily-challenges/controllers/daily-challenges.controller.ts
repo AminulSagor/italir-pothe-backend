@@ -16,14 +16,17 @@ import {
   DailyChallengeQueryDto,
   OpenDailyChestDto,
   RecordLearningActivityDto,
+  StreakHistoryQueryDto,
 } from '../dto/daily-challenge.dto';
 import { DailyChallengesService } from '../services/daily-challenges.service';
+import { StreakHistoryService } from '../services/streak-history.service';
 
 @Controller('daily-challenges')
 @UseGuards(JwtAuthGuard)
 export class DailyChallengesController {
   constructor(
     private readonly dailyChallengesService: DailyChallengesService,
+    private readonly streakHistoryService: StreakHistoryService,
   ) {}
 
   @Get('today')
@@ -34,6 +37,18 @@ export class DailyChallengesController {
     return this.dailyChallengesService.getToday(
       this.getCurrentUser(request),
       query.date,
+    );
+  }
+
+  @Get('streak-history')
+  async getStreakHistory(
+    @Query() query: StreakHistoryQueryDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.streakHistoryService.getHistory(
+      this.getCurrentUser(request).id,
+      query.from,
+      query.to,
     );
   }
 
