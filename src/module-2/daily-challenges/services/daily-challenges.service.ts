@@ -148,6 +148,8 @@ export class DailyChallengesService {
       completed,
       total: progress.length,
       streakDays: streak.currentDays,
+      longestStreakDays: streak.longestDays,
+      lastStreakDate: streak.lastActivityDate,
     };
   }
 

@@ -510,6 +510,11 @@ export class UserAccountDeletionService {
               SELECT 1 FROM "skill_builder_career_tracks"
               WHERE "introVideoFileId" = file."id"
                  OR "theoryResourceFileId" = file."id"
+                 OR "interviewVideoFileId" = file."id"
+            )
+            OR EXISTS (
+              SELECT 1 FROM "skill_builder_modules"
+              WHERE "theoryResourceFileId" = file."id"
             )
             OR EXISTS (
               SELECT 1 FROM "lesson_vocabularies"

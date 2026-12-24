@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { DailyChallengesService } from 'src/module-2/daily-challenges/services/daily-challenges.service';
+import { LeaderboardProfileService } from 'src/module-2/leaderboard/services/leaderboard-profile.service';
 import { LearningActivityService } from 'src/module-2/learning-activity/services/learning-activity.service';
 import { ProgressService } from 'src/module-2/progress/services/progress.service';
 import { SkillBuilderService } from 'src/module-2/skill-builder/services/skill-builder.service';
@@ -21,6 +22,7 @@ export class HomeDashboardService {
     private readonly skillBuilderService: SkillBuilderService,
     private readonly webinarsService: WebinarsService,
     private readonly dailyChallengesService: DailyChallengesService,
+    private readonly leaderboardProfileService: LeaderboardProfileService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -29,14 +31,21 @@ export class HomeDashboardService {
     weekStart?: string,
     activityDate?: string,
   ) {
-    const [overview, currentChapter, careerTracks, webinar, challenges] =
-      await Promise.all([
-        this.learningActivityService.getWeeklySummary(userId, weekStart),
-        this.progressService.getCurrentChapter(userId),
-        this.skillBuilderService.findHomeCareerTracks(userId),
-        this.webinarsService.getNextHomeWebinar(),
-        this.dailyChallengesService.getTodayHomeSummary(userId, activityDate),
-      ]);
+    const [
+      overview,
+      currentChapter,
+      careerTracks,
+      webinar,
+      challenges,
+      totalXp,
+    ] = await Promise.all([
+      this.learningActivityService.getWeeklySummary(userId, weekStart),
+      this.progressService.getCurrentChapter(userId),
+      this.skillBuilderService.findHomeCareerTracks(userId),
+      this.webinarsService.getNextHomeWebinar(),
+      this.dailyChallengesService.getTodayHomeSummary(userId, activityDate),
+      this.leaderboardProfileService.findTotalXp(userId),
+    ]);
 
     return {
       overview: {
@@ -51,6 +60,15 @@ export class HomeDashboardService {
         total: challenges.total,
       },
       streakDays: challenges.streakDays,
+      longestStreakDays: challenges.longestStreakDays,
+      lastStreakDate: challenges.lastStreakDate,
+      totalXp,
+      // Remote switch: set HOME_REDESIGN_ENABLED=false to return newer app
+      // versions to the previous Home screen without a store release.
+      homeRedesignEnabled: this.getBooleanEnvironmentValue(
+        'HOME_REDESIGN_ENABLED',
+        true,
+      ),
       guideVideo: this.getGuideVideo(),
     };
   }

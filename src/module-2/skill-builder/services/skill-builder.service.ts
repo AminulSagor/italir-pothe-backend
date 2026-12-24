@@ -27,6 +27,8 @@ import {
 import { UserCareerTrackProgress } from '../entities/user-career-track-progress.entity';
 import { UserJobSentenceProgress } from '../entities/user-job-sentence-progress.entity';
 
+const INTERVIEW_PREVIEW_SENTENCES = 4;
+
 @Injectable()
 export class SkillBuilderService {
   constructor(
@@ -110,6 +112,7 @@ export class SkillBuilderService {
         where: {
           careerTrackId: In(trackIds),
           status: SkillBuilderModuleStatus.ACTIVE,
+          isInterview: false,
         },
         select: ['id', 'careerTrackId'],
       }),
@@ -120,6 +123,13 @@ export class SkillBuilderService {
         .where('progress.userId = :userId', { userId })
         .andWhere('progress.careerTrackId IN (:...trackIds)', { trackIds })
         .andWhere('progress.isLearned = :isLearned', { isLearned: true })
+        .andWhere(
+          `progress.moduleId NOT IN (${this.moduleRepository
+            .createQueryBuilder('interviewModule')
+            .select('interviewModule.id')
+            .where('interviewModule.isInterview = true')
+            .getQuery()})`,
+        )
         .groupBy('progress.careerTrackId')
         .getRawMany<{ careerTrackId: string; count: string }>(),
     ]);
@@ -184,6 +194,7 @@ export class SkillBuilderService {
       where: {
         careerTrackId: track.id,
         status: SkillBuilderModuleStatus.ACTIVE,
+        isInterview: false,
       },
       order: { sortOrder: 'ASC', createdAt: 'ASC' },
     });
@@ -218,6 +229,7 @@ export class SkillBuilderService {
       sortOrder: track.sortOrder,
       introVideo: await this.buildFileResponse(track.introVideoFileId),
       theoryResource: await this.buildFileResponse(track.theoryResourceFileId),
+      interview: await this.buildInterview(track),
       trackProgress: {
         videoWatchPercent: trackProgress.videoWatchPercent,
         isTheoryOpened: trackProgress.isTheoryOpened,
@@ -254,6 +266,7 @@ export class SkillBuilderService {
 
     return this.filesService.getVideoPlaybackAccess(track.introVideoFileId);
   }
+
   async recordCareerTrackVideoProgress(params: {
     userId: string;
     trackId: string;
@@ -396,6 +409,9 @@ export class SkillBuilderService {
         subtitleBn: moduleItem.subtitleBn,
         learnedSentences: learnedInModule,
         totalSentences: totalInModule,
+        theoryResource: await this.buildFileResponse(
+          moduleItem.theoryResourceFileId,
+        ),
       },
       items: await Promise.all(
         sentences.map(async (sentence) => ({
@@ -498,6 +514,53 @@ export class SkillBuilderService {
     });
   }
 
+  private async buildInterview(track: CareerTrack) {
+    if (!track.interviewTitle) {
+      return null;
+    }
+
+    const moduleItem = await this.moduleRepository.findOne({
+      where: {
+        careerTrackId: track.id,
+        isInterview: true,
+        status: SkillBuilderModuleStatus.ACTIVE,
+      },
+    });
+
+    const [previewSentences, sentenceCount] = moduleItem
+      ? await this.sentenceRepository.findAndCount({
+          where: {
+            moduleId: moduleItem.id,
+            status: SkillBuilderSentenceStatus.ACTIVE,
+          },
+          order: { sortOrder: 'ASC', createdAt: 'ASC' },
+          take: INTERVIEW_PREVIEW_SENTENCES,
+        })
+      : [[], 0];
+
+    return {
+      title: track.interviewTitle,
+      subtitleBn: track.interviewSubtitleBn,
+      heading: track.interviewHeading,
+      descriptionBn: track.interviewDescriptionBn,
+      videoTitle: track.interviewVideoTitle,
+      module: moduleItem
+        ? {
+            id: moduleItem.id,
+            name: moduleItem.name,
+            subtitleBn: moduleItem.subtitleBn,
+            sentenceCount,
+          }
+        : null,
+      previewSentences: previewSentences.map((sentence) => ({
+        id: sentence.id,
+        italianSentence: sentence.italianSentence,
+        bengaliTranslation: sentence.bengaliTranslation,
+        sortOrder: sentence.sortOrder,
+      })),
+    };
+  }
+
   private async getOrCreateTrackProgress(
     userId: string,
     careerTrackId: string,
@@ -530,6 +593,7 @@ export class SkillBuilderService {
       where: {
         careerTrackId: track.id,
         status: SkillBuilderModuleStatus.ACTIVE,
+        isInterview: false,
       },
       select: ['id'],
     });
@@ -550,6 +614,7 @@ export class SkillBuilderService {
           where: {
             userId,
             careerTrackId: track.id,
+            moduleId: In(moduleIds),
             isLearned: true,
           },
         })

@@ -17,6 +17,7 @@ import {
   SkillBuilderSentenceSortBy,
   SortOrder,
   UpdateCareerTrackDto,
+  UpdateCareerTrackInterviewDto,
   UpdateCareerTrackResourcesDto,
   UpdateSkillBuilderModuleDto,
   UpdateSkillBuilderSentenceDto,
@@ -34,6 +35,8 @@ import {
   SkillBuilderSentenceStatus,
 } from '../entities/skill-builder-sentence.entity';
 import { UserJobSentenceProgress } from '../entities/user-job-sentence-progress.entity';
+
+const INTERVIEW_MODULE_NAME = 'Domande e risposte';
 
 @Injectable()
 export class AdminSkillBuilderService {
@@ -96,6 +99,7 @@ export class AdminSkillBuilderService {
           where: {
             careerTrackId: In(trackIds),
             status: SkillBuilderModuleStatus.ACTIVE,
+            isInterview: false,
           },
         })
       : 0;
@@ -105,6 +109,7 @@ export class AdminSkillBuilderService {
           where: {
             careerTrackId: In(trackIds),
             status: SkillBuilderModuleStatus.ACTIVE,
+            isInterview: false,
           },
           select: ['id'],
         })
@@ -193,6 +198,7 @@ export class AdminSkillBuilderService {
       where: {
         careerTrackId: track.id,
         status: SkillBuilderModuleStatus.ACTIVE,
+        isInterview: false,
       },
       order: { sortOrder: 'ASC', createdAt: 'ASC' },
     });
@@ -201,10 +207,21 @@ export class AdminSkillBuilderService {
     const sentenceCountByModuleId =
       await this.countSentencesByModule(moduleIds);
 
+    const interviewModule = await this.moduleRepository.findOne({
+      where: {
+        careerTrackId: track.id,
+        isInterview: true,
+        status: SkillBuilderModuleStatus.ACTIVE,
+      },
+      select: ['id'],
+    });
+
     return {
       ...track,
+      interviewModuleId: interviewModule?.id ?? null,
       introVideo: await this.buildFileResponse(track.introVideoFileId),
       theoryResource: await this.buildFileResponse(track.theoryResourceFileId),
+      interviewVideo: await this.buildFileResponse(track.interviewVideoFileId),
       modules: modules.map((moduleItem) => ({
         ...moduleItem,
         sentenceCount: sentenceCountByModuleId.get(moduleItem.id) ?? 0,
@@ -249,6 +266,71 @@ export class AdminSkillBuilderService {
     }
 
     return this.careerTrackRepository.save(track);
+  }
+
+  async updateInterview(trackId: string, dto: UpdateCareerTrackInterviewDto) {
+    const track = await this.findActiveTrackOrFail(trackId);
+
+    await this.assertOptionalVideoFile(dto.interviewVideoFileId);
+
+    if (dto.interviewTitle !== undefined)
+      track.interviewTitle = dto.interviewTitle?.trim() || null;
+    if (dto.interviewSubtitleBn !== undefined)
+      track.interviewSubtitleBn = dto.interviewSubtitleBn?.trim() || null;
+    if (dto.interviewHeading !== undefined)
+      track.interviewHeading = dto.interviewHeading?.trim() || null;
+    if (dto.interviewDescriptionBn !== undefined)
+      track.interviewDescriptionBn = dto.interviewDescriptionBn?.trim() || null;
+    if (dto.interviewVideoTitle !== undefined)
+      track.interviewVideoTitle = dto.interviewVideoTitle?.trim() || null;
+    if (dto.interviewVideoFileId !== undefined)
+      track.interviewVideoFileId = dto.interviewVideoFileId || null;
+
+    return this.careerTrackRepository.save(track);
+  }
+
+  /** Returns the track's interview module, creating it on first use. */
+  async openInterviewModule(trackId: string) {
+    await this.findActiveTrackOrFail(trackId);
+
+    return this.moduleRepository.manager.transaction(async (manager) => {
+      // Locking the track keeps two simultaneous requests from creating two.
+      await manager.findOne(CareerTrack, {
+        where: { id: trackId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      const modules = manager.getRepository(SkillBuilderModuleEntity);
+      const existingModule = await modules.findOne({
+        where: {
+          careerTrackId: trackId,
+          isInterview: true,
+          status: SkillBuilderModuleStatus.ACTIVE,
+        },
+      });
+
+      if (existingModule) {
+        return existingModule;
+      }
+
+      // Module names are unique within a track, including archived modules.
+      const isNameTaken = await modules.exists({
+        where: { careerTrackId: trackId, name: INTERVIEW_MODULE_NAME },
+      });
+
+      return modules.save(
+        modules.create({
+          careerTrackId: trackId,
+          name: isNameTaken
+            ? `${INTERVIEW_MODULE_NAME} (colloquio)`
+            : INTERVIEW_MODULE_NAME,
+          subtitleBn: null,
+          status: SkillBuilderModuleStatus.ACTIVE,
+          sortOrder: 0,
+          isInterview: true,
+        }),
+      );
+    });
   }
 
   async deleteIntroVideo(trackId: string) {
@@ -311,6 +393,7 @@ export class AdminSkillBuilderService {
 
   async createModule(trackId: string, dto: CreateSkillBuilderModuleDto) {
     await this.findActiveTrackOrFail(trackId);
+    await this.assertOptionalPdfFile(dto.theoryResourceFileId);
 
     const moduleItem = this.moduleRepository.create({
       careerTrackId: trackId,
@@ -318,6 +401,7 @@ export class AdminSkillBuilderService {
       subtitleBn: dto.subtitleBn?.trim() || null,
       status: SkillBuilderModuleStatus.ACTIVE,
       sortOrder: dto.sortOrder ?? 0,
+      theoryResourceFileId: dto.theoryResourceFileId || null,
     });
 
     return this.moduleRepository.save(moduleItem);
@@ -335,6 +419,7 @@ export class AdminSkillBuilderService {
       .andWhere('module.status = :status', {
         status: SkillBuilderModuleStatus.ACTIVE,
       })
+      .andWhere('module.isInterview = false')
       .orderBy('module.sortOrder', 'ASC')
       .addOrderBy('module.createdAt', 'ASC')
       .skip((page - 1) * limit)
@@ -376,16 +461,26 @@ export class AdminSkillBuilderService {
   async updateModule(moduleId: string, dto: UpdateSkillBuilderModuleDto) {
     const moduleItem = await this.findActiveModuleOrFail(moduleId);
 
+    await this.assertOptionalPdfFile(dto.theoryResourceFileId);
+
     if (dto.name !== undefined) moduleItem.name = dto.name.trim();
     if (dto.subtitleBn !== undefined)
       moduleItem.subtitleBn = dto.subtitleBn.trim() || null;
     if (dto.sortOrder !== undefined) moduleItem.sortOrder = dto.sortOrder;
+    if (dto.theoryResourceFileId !== undefined)
+      moduleItem.theoryResourceFileId = dto.theoryResourceFileId || null;
 
     return this.moduleRepository.save(moduleItem);
   }
 
   async deleteModule(moduleId: string) {
     const moduleItem = await this.findActiveModuleOrFail(moduleId);
+
+    if (moduleItem.isInterview) {
+      throw new BadRequestException(
+        'The interview module cannot be deleted. Delete its sentences instead.',
+      );
+    }
 
     const sentences = await this.sentenceRepository.find({
       where: { moduleId: moduleItem.id },
@@ -539,6 +634,7 @@ export class AdminSkillBuilderService {
       where: {
         careerTrackId: track.id,
         status: SkillBuilderModuleStatus.ACTIVE,
+        isInterview: false,
       },
       select: ['id'],
     });
