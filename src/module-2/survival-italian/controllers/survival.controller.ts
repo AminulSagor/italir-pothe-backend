@@ -3,7 +3,9 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -14,6 +16,7 @@ import type { AuthenticatedRequest } from 'src/common/interfaces/authenticated-r
 import {
   CompleteSurvivalItemDto,
   CompleteSurvivalSituationDto,
+  SurvivalSentenceQueryDto,
 } from '../dto/survival.dto';
 import { SurvivalService } from '../services/survival.service';
 
@@ -38,6 +41,21 @@ export class SurvivalController {
       this.getUserId(request),
       situationId,
     );
+  }
+
+  @Get('situations/:situationId/video-access')
+  async getVideoAccess(
+    @Param('situationId', ParseUUIDPipe) situationId: string,
+  ) {
+    return this.survivalService.getVideoAccess(situationId);
+  }
+
+  @Get('situations/:situationId/sentences')
+  async findSentences(
+    @Param('situationId', ParseUUIDPipe) situationId: string,
+    @Query() query: SurvivalSentenceQueryDto,
+  ) {
+    return this.survivalService.findSentences(situationId, query);
   }
 
   @Post('situations/:situationId/complete')

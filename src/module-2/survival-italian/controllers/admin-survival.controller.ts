@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -19,16 +20,70 @@ import type { AuthenticatedRequest } from 'src/common/interfaces/authenticated-r
 import { UserRole } from 'src/users/entities/user.entity';
 import {
   AdminSurvivalSituationQueryDto,
+  CreateSurvivalSentenceDto,
   CreateSurvivalSituationDto,
+  UpdateSurvivalMainGuideDto,
+  UpdateSurvivalSentenceDto,
   UpdateSurvivalSituationDto,
 } from '../dto/admin-survival.dto';
+import { SurvivalSentenceQueryDto } from '../dto/survival.dto';
 import { AdminSurvivalService } from '../services/admin-survival.service';
+import { SurvivalSentencesService } from '../services/survival-sentences.service';
 
 @Controller('admin/survival-italian')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN)
 export class AdminSurvivalController {
-  constructor(private readonly adminSurvivalService: AdminSurvivalService) {}
+  constructor(
+    private readonly adminSurvivalService: AdminSurvivalService,
+    private readonly sentencesService: SurvivalSentencesService,
+  ) {}
+
+  @Get('main-guide')
+  async getMainGuide() {
+    return this.adminSurvivalService.getMainGuide();
+  }
+
+  @Patch('main-guide')
+  async saveMainGuide(
+    @Body() dto: UpdateSurvivalMainGuideDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.adminSurvivalService.saveMainGuide(
+      dto,
+      this.getAdminId(request),
+    );
+  }
+
+  @Post('situations/:id/sentences')
+  async createSentence(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateSurvivalSentenceDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.sentencesService.create(id, dto, this.getAdminId(request));
+  }
+
+  @Get('situations/:id/sentences')
+  async findSentences(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: SurvivalSentenceQueryDto,
+  ) {
+    return this.sentencesService.findAll(id, query);
+  }
+
+  @Patch('sentences/:sentenceId')
+  async updateSentence(
+    @Param('sentenceId', ParseUUIDPipe) sentenceId: string,
+    @Body() dto: UpdateSurvivalSentenceDto,
+  ) {
+    return this.sentencesService.update(sentenceId, dto);
+  }
+
+  @Delete('sentences/:sentenceId')
+  async deleteSentence(@Param('sentenceId', ParseUUIDPipe) sentenceId: string) {
+    return this.sentencesService.delete(sentenceId);
+  }
 
   @Post('situations')
   async create(

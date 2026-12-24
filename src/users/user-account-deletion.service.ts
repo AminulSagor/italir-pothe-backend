@@ -483,6 +483,7 @@ export class UserAccountDeletionService {
             OR EXISTS (
               SELECT 1 FROM "survival_situations"
               WHERE "resourceFileId" = file."id"
+                 OR "videoFileId" = file."id"
             )
             OR EXISTS (
               SELECT 1 FROM "notification_events"
