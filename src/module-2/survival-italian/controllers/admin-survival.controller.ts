@@ -55,6 +55,11 @@ export class AdminSurvivalController {
     );
   }
 
+  @Delete('main-guide')
+  async deleteMainGuide() {
+    return this.adminSurvivalService.deleteMainGuide();
+  }
+
   @Post('situations/:id/sentences')
   async createSentence(
     @Param('id', ParseUUIDPipe) id: string,

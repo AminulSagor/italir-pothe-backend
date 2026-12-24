@@ -283,6 +283,21 @@ export class AdminSurvivalService {
     return situation;
   }
 
+  async deleteMainGuide() {
+    const guide = await this.situationRepository.findOne({
+      where: { isMainGuide: true },
+    });
+
+    if (!guide) {
+      throw new NotFoundException('Main introduction video not found');
+    }
+
+    await this.sentencesService.deleteForSituation(guide.id);
+    await this.situationRepository.remove(guide);
+
+    return { message: 'Main introduction video deleted successfully' };
+  }
+
   private async applyGuideContent(
     situation: SurvivalSituation,
     dto: SurvivalGuideContentDto,
