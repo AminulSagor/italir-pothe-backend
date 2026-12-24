@@ -20,6 +20,10 @@ export enum SurvivalCardVariant {
 }
 
 @Entity('survival_situations')
+@Index('UQ_survival_situations_main_guide', ['isMainGuide'], {
+  unique: true,
+  where: '"isMainGuide" = true',
+})
 export class SurvivalSituation {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -46,6 +50,23 @@ export class SurvivalSituation {
   @Index()
   @Column({ type: 'uuid', nullable: true })
   resourceFileId: string | null;
+
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  videoTitle: string | null;
+
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  videoTitleBn: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  description: string | null;
+
+  @Index('IDX_survival_situations_video')
+  @Column({ type: 'uuid', nullable: true })
+  videoFileId: string | null;
+
+  /** The page's introduction. Never listed or counted as a situation. */
+  @Column({ type: 'boolean', default: false })
+  isMainGuide: boolean;
 
   @Column({
     type: 'enum',

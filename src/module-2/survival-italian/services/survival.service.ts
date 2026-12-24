@@ -8,12 +8,14 @@ import { FilesService } from 'src/files/services/files.service';
 import {
   CompleteSurvivalItemDto,
   CompleteSurvivalSituationDto,
+  SurvivalSentenceQueryDto,
 } from '../dto/survival.dto';
 import {
   SurvivalSituation,
   SurvivalSituationStatus,
 } from '../entities/survival-situation.entity';
 import { UserSurvivalProgress } from '../entities/user-survival-progress.entity';
+import { SurvivalSentencesService } from './survival-sentences.service';
 
 @Injectable()
 export class SurvivalService {
@@ -26,12 +28,14 @@ export class SurvivalService {
 
     private readonly filesService: FilesService,
     private readonly dailyChallengesService: DailyChallengesService,
+    private readonly sentencesService: SurvivalSentencesService,
   ) {}
 
   async findPublishedSituations(userId: string) {
     const situations = await this.situationRepository.find({
       where: {
         status: SurvivalSituationStatus.PUBLISHED,
+        isMainGuide: false,
       },
       order: {
         sortOrder: 'ASC',
@@ -55,7 +59,22 @@ export class SurvivalService {
       completedSituationIds.has(item.id),
     ).length;
 
+    const mainGuide = await this.situationRepository.findOne({
+      where: {
+        status: SurvivalSituationStatus.PUBLISHED,
+        isMainGuide: true,
+      },
+    });
+
     return {
+      // The app shows its introduction card only once the admin titles it.
+      mainGuide: mainGuide?.videoTitle
+        ? {
+            id: mainGuide.id,
+            title: mainGuide.videoTitle,
+            subtitleBn: mainGuide.videoTitleBn,
+          }
+        : null,
       items: situations.map((situation) => ({
         id: situation.id,
         title: situation.title,
@@ -83,17 +102,41 @@ export class SurvivalService {
       },
     });
 
+    // The introduction has no card title of its own, only its video's title.
+    const { isMainGuide } = situation;
+
     return {
       id: situation.id,
-      title: situation.title,
-      subtitleBn: situation.subtitleBn,
+      title: (isMainGuide && situation.videoTitle) || situation.title,
+      subtitleBn: isMainGuide ? situation.videoTitleBn : situation.subtitleBn,
       iconKey: situation.iconKey,
       cardColor: situation.cardColor,
       cardVariant: situation.cardVariant,
       sortOrder: situation.sortOrder,
       isCompleted: Boolean(progress?.isCompleted),
+      videoTitle: situation.videoTitle,
+      videoTitleBn: situation.videoTitleBn,
+      description: situation.description,
+      videoFileId: situation.videoFileId,
+      sentenceCount: await this.sentencesService.count(situation.id),
       resource: await this.buildResourceResponse(situation.resourceFileId),
     };
+  }
+
+  async getVideoAccess(situationId: string) {
+    const situation = await this.findPublishedSituationOrFail(situationId);
+
+    if (!situation.videoFileId) {
+      throw new NotFoundException('This situation does not have a video.');
+    }
+
+    return this.filesService.getVideoPlaybackAccess(situation.videoFileId);
+  }
+
+  async findSentences(situationId: string, query: SurvivalSentenceQueryDto) {
+    await this.findPublishedSituationOrFail(situationId);
+
+    return this.sentencesService.findAll(situationId, query);
   }
 
   async completeSituation(params: {
@@ -101,7 +144,13 @@ export class SurvivalService {
     situationId: string;
     dto: CompleteSurvivalSituationDto;
   }) {
-    await this.findPublishedSituationOrFail(params.situationId);
+    const situation = await this.findPublishedSituationOrFail(
+      params.situationId,
+    );
+
+    if (situation.isMainGuide) {
+      throw new NotFoundException('Survival situation not found');
+    }
 
     let progress = await this.progressRepository.findOne({
       where: {

@@ -3,6 +3,7 @@ import {
   IsEnum,
   IsHexColor,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
@@ -29,7 +30,28 @@ export enum SortOrder {
   DESC = 'DESC',
 }
 
-export class CreateSurvivalSituationDto {
+export class SurvivalGuideContentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  videoTitle?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  videoTitleBn?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string | null;
+
+  @IsOptional()
+  @IsUUID()
+  videoFileId?: string | null;
+}
+
+export class CreateSurvivalSituationDto extends SurvivalGuideContentDto {
   @IsString()
   title: string;
 
@@ -57,7 +79,13 @@ export class CreateSurvivalSituationDto {
   sortOrder?: number;
 }
 
-export class UpdateSurvivalSituationDto {
+export class UpdateSurvivalMainGuideDto extends SurvivalGuideContentDto {
+  @IsOptional()
+  @IsUUID()
+  resourceFileId?: string | null;
+}
+
+export class UpdateSurvivalSituationDto extends SurvivalGuideContentDto {
   @IsOptional()
   @IsString()
   @MaxLength(160)
@@ -90,6 +118,32 @@ export class UpdateSurvivalSituationDto {
   @IsInt()
   @Min(0)
   sortOrder?: number;
+}
+
+export class CreateSurvivalSentenceDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  italianSentence: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  bengaliTranslation: string;
+}
+
+export class UpdateSurvivalSentenceDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  italianSentence?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  bengaliTranslation?: string;
 }
 
 export class AdminSurvivalSituationQueryDto {

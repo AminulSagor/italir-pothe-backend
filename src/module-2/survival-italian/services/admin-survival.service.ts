@@ -11,7 +11,9 @@ import {
   AdminSurvivalSituationQueryDto,
   CreateSurvivalSituationDto,
   SortOrder,
+  SurvivalGuideContentDto,
   SurvivalSituationSortBy,
+  UpdateSurvivalMainGuideDto,
   UpdateSurvivalSituationDto,
 } from '../dto/admin-survival.dto';
 import {
@@ -20,6 +22,7 @@ import {
   SurvivalSituationStatus,
 } from '../entities/survival-situation.entity';
 import { UserSurvivalProgress } from '../entities/user-survival-progress.entity';
+import { SurvivalSentencesService } from './survival-sentences.service';
 
 @Injectable()
 export class AdminSurvivalService {
@@ -31,7 +34,48 @@ export class AdminSurvivalService {
     private readonly progressRepository: Repository<UserSurvivalProgress>,
 
     private readonly filesService: FilesService,
+    private readonly sentencesService: SurvivalSentencesService,
   ) {}
+
+  async getMainGuide() {
+    const guide = await this.situationRepository.findOne({
+      where: { isMainGuide: true },
+    });
+
+    return { guide: guide ? await this.buildMainGuideResponse(guide) : null };
+  }
+
+  /** Creates the guide on the first save, then keeps updating the same row. */
+  async saveMainGuide(dto: UpdateSurvivalMainGuideDto, adminId: string) {
+    if (dto.resourceFileId) {
+      await this.assertPdfFile(dto.resourceFileId);
+    }
+
+    const guide =
+      (await this.situationRepository.findOne({
+        where: { isMainGuide: true },
+      })) ??
+      this.situationRepository.create({
+        title: 'Main Introduction Video',
+        iconKey: 'shield',
+        cardColor: '#1C482B',
+        isMainGuide: true,
+        createdByAdminId: adminId,
+      });
+
+    await this.applyGuideContent(guide, dto);
+
+    if (dto.resourceFileId !== undefined) {
+      guide.resourceFileId = dto.resourceFileId;
+    }
+
+    guide.status = SurvivalSituationStatus.PUBLISHED;
+    guide.publishedAt = new Date();
+
+    const saved = await this.situationRepository.save(guide);
+
+    return { guide: await this.buildMainGuideResponse(saved) };
+  }
 
   async create(dto: CreateSurvivalSituationDto, adminId: string) {
     await this.assertPdfFile(dto.resourceFileId);
@@ -49,6 +93,8 @@ export class AdminSurvivalService {
       publishedAt: new Date(),
     });
 
+    await this.applyGuideContent(situation, dto);
+
     return this.situationRepository.save(situation);
   }
 
@@ -64,6 +110,7 @@ export class AdminSurvivalService {
       .where('situation.status != :archived', {
         archived: SurvivalSituationStatus.ARCHIVED,
       })
+      .andWhere('situation.isMainGuide = false')
       .skip((page - 1) * limit)
       .take(limit);
 
@@ -115,12 +162,14 @@ export class AdminSurvivalService {
     const totalSituations = await this.situationRepository.count({
       where: {
         status: Not(SurvivalSituationStatus.ARCHIVED),
+        isMainGuide: false,
       },
     });
 
     const pdfsAttached = await this.situationRepository.count({
       where: {
         status: Not(SurvivalSituationStatus.ARCHIVED),
+        isMainGuide: false,
         resourceFileId: Not(IsNull()),
       },
     });
@@ -130,6 +179,7 @@ export class AdminSurvivalService {
       .where('situation.status != :archived', {
         archived: SurvivalSituationStatus.ARCHIVED,
       })
+      .andWhere('situation.isMainGuide = false')
       .andWhere(
         new Brackets((qb) => {
           qb.where('situation.subtitleBn IS NULL').orWhere(
@@ -196,6 +246,8 @@ export class AdminSurvivalService {
       situation.sortOrder = dto.sortOrder;
     }
 
+    await this.applyGuideContent(situation, dto);
+
     situation.status = SurvivalSituationStatus.PUBLISHED;
     situation.publishedAt = new Date();
 
@@ -209,6 +261,8 @@ export class AdminSurvivalService {
       situationId: situation.id,
     });
 
+    await this.sentencesService.deleteForSituation(situation.id);
+
     await this.situationRepository.remove(situation);
 
     return {
@@ -219,7 +273,7 @@ export class AdminSurvivalService {
 
   private async findSituationOrFail(id: string) {
     const situation = await this.situationRepository.findOne({
-      where: { id },
+      where: { id, isMainGuide: false },
     });
 
     if (!situation || situation.status === SurvivalSituationStatus.ARCHIVED) {
@@ -227,6 +281,53 @@ export class AdminSurvivalService {
     }
 
     return situation;
+  }
+
+  private async applyGuideContent(
+    situation: SurvivalSituation,
+    dto: SurvivalGuideContentDto,
+  ) {
+    if (dto.videoFileId) {
+      await this.assertVideoFile(dto.videoFileId);
+    }
+
+    if (dto.videoTitle !== undefined) {
+      situation.videoTitle = dto.videoTitle?.trim() || null;
+    }
+
+    if (dto.videoTitleBn !== undefined) {
+      situation.videoTitleBn = dto.videoTitleBn?.trim() || null;
+    }
+
+    if (dto.description !== undefined) {
+      situation.description = dto.description?.trim() || null;
+    }
+
+    if (dto.videoFileId !== undefined) {
+      situation.videoFileId = dto.videoFileId;
+    }
+  }
+
+  private async buildMainGuideResponse(guide: SurvivalSituation) {
+    return {
+      id: guide.id,
+      videoTitle: guide.videoTitle,
+      videoTitleBn: guide.videoTitleBn,
+      description: guide.description,
+      videoFileId: guide.videoFileId,
+      resourceFileId: guide.resourceFileId,
+      sentenceCount: await this.sentencesService.count(guide.id),
+    };
+  }
+
+  private async assertVideoFile(fileId: string) {
+    const file = await this.filesService.findActiveFileById(fileId);
+
+    if (!file.mimeType.startsWith('video/')) {
+      throw new BadRequestException('Survival video must be a video file');
+    }
+
+    return file;
   }
 
   private async assertPdfFile(fileId: string) {
