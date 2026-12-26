@@ -10,6 +10,7 @@ import {
 } from '../../course-commerce/types/course-commerce.type';
 import { PublicCourseCatalogQueryDto } from '../dto/course.dto';
 import { Course, CourseStatus } from '../entities/course.entity';
+import { CourseThumbnailService } from './course-thumbnail.service';
 import { CourseEnrollment } from 'src/module-2/course-commerce/entities/course-enrollment.entity';
 import { UserCourseProgress } from 'src/module-2/progress/entities/user-course-progress.entity';
 
@@ -27,6 +28,8 @@ export class CoursesService {
 
     @InjectRepository(UserCourseProgress)
     private readonly courseProgressRepository: Repository<UserCourseProgress>,
+
+    private readonly courseThumbnailService: CourseThumbnailService,
   ) {}
 
   async findAllCourses(provider?: CoursePaymentProvider) {
@@ -156,15 +159,19 @@ export class CoursesService {
       paginatedCourses.map((course) => course.id),
     );
 
+    const thumbnailUrlByCourseId =
+      await this.courseThumbnailService.getUrlMap(paginatedCourses);
+
     return {
-      items: paginatedCourses.map((course) =>
-        this.mapCourseForUser(
+      items: paginatedCourses.map((course) => ({
+        ...this.mapCourseForUser(
           course,
           providerProductByCourseId.get(course.id) ?? null,
           enrollmentByCourseId.get(course.id) ?? null,
           progressByCourseId.get(course.id) ?? null,
         ),
-      ),
+        thumbnailUrl: thumbnailUrlByCourseId.get(course.id) ?? null,
+      })),
       meta: {
         page,
         limit,
@@ -339,13 +346,17 @@ export class CoursesService {
       query.provider,
     );
 
+    const thumbnailUrlByCourseId =
+      await this.courseThumbnailService.getUrlMap(paginatedCourses);
+
     return {
-      items: paginatedCourses.map((course) =>
-        this.mapCourse(
+      items: paginatedCourses.map((course) => ({
+        ...this.mapCourse(
           course,
           providerProductByCourseId.get(course.id) ?? null,
         ),
-      ),
+        thumbnailUrl: thumbnailUrlByCourseId.get(course.id) ?? null,
+      })),
       meta: {
         page,
         limit,

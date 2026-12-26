@@ -73,6 +73,10 @@ export class CreateCourseDto {
   finalExamTemplateId?: string;
 
   @IsOptional()
+  @IsUUID()
+  thumbnailFileId?: string | null;
+
+  @IsOptional()
   @IsIn(Object.values(CourseStatus))
   status?: CourseStatus;
 }
@@ -130,6 +134,10 @@ export class UpdateCourseDto {
   @IsOptional()
   @IsUUID()
   finalExamTemplateId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  thumbnailFileId?: string | null;
 
   @IsOptional()
   @IsIn(Object.values(CourseStatus))
