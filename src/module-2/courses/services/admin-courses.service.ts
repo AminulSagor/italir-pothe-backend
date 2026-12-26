@@ -14,6 +14,7 @@ import {
   UpdateCourseDto,
 } from '../dto/course.dto';
 import { Course, CourseStatus } from '../entities/course.entity';
+import { CourseThumbnailService } from './course-thumbnail.service';
 import { CourseChapter } from 'src/module-2/syllabus/entities/course-chapter.entity';
 import { QuizAcceptedAnswer } from 'src/module-2/quizzes/entities/quiz-accepted-answer.entity';
 import { QuizMatchingPair } from 'src/module-2/quizzes/entities/quiz-matching-pair.entity';
@@ -75,6 +76,8 @@ export class AdminCoursesService {
     private readonly courseProgressRepository: Repository<UserCourseProgress>,
 
     private readonly dataSource: DataSource,
+
+    private readonly courseThumbnailService: CourseThumbnailService,
   ) {}
 
   async createCourse(dto: CreateCourseDto) {
@@ -82,6 +85,10 @@ export class AdminCoursesService {
 
     const slug = this.createSlug(dto.slug || dto.title);
     await this.ensureCourseSlugIsAvailable(slug);
+
+    if (dto.thumbnailFileId) {
+      await this.courseThumbnailService.assertUsable(dto.thumbnailFileId);
+    }
 
     const course = this.courseRepository.create({
       title: dto.title,
@@ -93,6 +100,7 @@ export class AdminCoursesService {
       couponCode: dto.couponCode ?? null,
       timeLimitedCouponCode: dto.timeLimitedCouponCode ?? null,
       finalExamTemplateId: dto.finalExamTemplateId ?? null,
+      thumbnailFileId: dto.thumbnailFileId ?? null,
       status: dto.status ?? CourseStatus.DRAFT,
       publishedAt: dto.status === CourseStatus.PUBLISHED ? new Date() : null,
     });
@@ -296,6 +304,14 @@ export class AdminCoursesService {
 
     if (dto.finalExamTemplateId !== undefined) {
       course.finalExamTemplateId = dto.finalExamTemplateId || null;
+    }
+
+    if (dto.thumbnailFileId !== undefined) {
+      if (dto.thumbnailFileId) {
+        await this.courseThumbnailService.assertUsable(dto.thumbnailFileId);
+      }
+
+      course.thumbnailFileId = dto.thumbnailFileId;
     }
 
     if (dto.status !== undefined) {
@@ -1081,7 +1097,7 @@ export class AdminCoursesService {
     return price.toFixed(2);
   }
 
-  private buildCourseResponse(course: Course) {
+  private async buildCourseResponse(course: Course) {
     const chapterCount = course.chapters?.length ?? 0;
     const lessonCount =
       course.lessons?.filter(
@@ -1090,6 +1106,7 @@ export class AdminCoursesService {
 
     return {
       ...course,
+      thumbnailUrl: await this.courseThumbnailService.getUrl(course),
       setupProgress: this.buildSetupProgress(course, chapterCount, lessonCount),
     };
   }

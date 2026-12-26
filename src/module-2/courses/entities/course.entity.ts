@@ -52,6 +52,9 @@ export class Course {
   @Column({ type: 'uuid', nullable: true })
   finalExamTemplateId: string | null;
 
+  @Column({ type: 'uuid', nullable: true })
+  thumbnailFileId: string | null;
+
   @Column({
     type: 'varchar',
     length: 30,
