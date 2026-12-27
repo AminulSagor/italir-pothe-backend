@@ -865,6 +865,35 @@ export class GooglePlayReconciliationService {
       };
     }
 
+    if (
+      purchase.voidedQuantity &&
+      (await this.packageStoreService.applyGooglePlayPartialRefund({
+        internalOrderId: internalPurchase.transaction.orderId,
+        purchaseToken,
+        providerOrderId,
+      }))
+    ) {
+      return {
+        status: GooglePlayVoidedRecordStatus.PROCESSED,
+
+        domain: GooglePlayVoidedRecordDomain.PACKAGE_STORE,
+
+        internalOrderId: internalPurchase.transaction.orderId,
+
+        result: {
+          action: 'package_partial_refund_reconciled',
+
+          providerOrderId,
+
+          voidedReason: purchase.voidedReason ?? null,
+
+          voidedSource: purchase.voidedSource ?? null,
+
+          voidedQuantity: purchase.voidedQuantity,
+        },
+      };
+    }
+
     await this.packageStoreService.applyGooglePlayVoidedPurchase({
       internalOrderId: internalPurchase.transaction.orderId,
 

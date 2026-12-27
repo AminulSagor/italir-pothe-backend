@@ -174,6 +174,9 @@ export class AppStoreBillingService implements OnModuleInit {
     expectedOfferId?: string | null;
 
     expectedOfferType?: OfferType | null;
+
+    /** Only for callers that grant every purchased unit. */
+    allowMultipleQuantity?: boolean;
   }): Promise<VerifiedAppStoreTransaction> {
     this.assertRealVerificationEnabled();
 
@@ -256,9 +259,9 @@ export class AppStoreBillingService implements OnModuleInit {
 
     const quantity = authoritative.quantity ?? 1;
 
-    if (quantity !== 1) {
+    if (quantity !== 1 && !params.allowMultipleQuantity) {
       throw new BadRequestException(
-        'This backend currently supports an App Store quantity of exactly one.',
+        'This App Store product supports a quantity of exactly one.',
       );
     }
 

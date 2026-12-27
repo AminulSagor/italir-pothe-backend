@@ -2244,9 +2244,12 @@ export class PackageStoreService {
         expectedObfuscatedAccountId,
       });
 
-    if (verifiedPurchase.quantity !== 1) {
+    if (
+      verifiedPurchase.quantity !== 1 &&
+      !this.supportsMultipleQuantity(order)
+    ) {
       throw new BadRequestException(
-        'Package purchases currently support a quantity of exactly one.',
+        'This package supports a quantity of exactly one.',
       );
     }
 
@@ -2273,6 +2276,7 @@ export class PackageStoreService {
         purchaseCompletionTime: verifiedPurchase.purchaseCompletionTime,
         regionCode: verifiedPurchase.regionCode,
         isTestPurchase: verifiedPurchase.isTestPurchase,
+        quantity: verifiedPurchase.quantity,
       },
     });
 
@@ -2281,6 +2285,7 @@ export class PackageStoreService {
       orderId: params.orderId,
       provider: StorePaymentProvider.GOOGLE_PLAY,
       providerReference,
+      quantity: verifiedPurchase.quantity,
     });
 
     const consumption =
@@ -2444,6 +2449,7 @@ export class PackageStoreService {
         AppStoreCouponOfferType.PROMOTIONAL_OFFER
           ? OfferType.PROMOTIONAL_OFFER
           : codeRedemption ? OfferType.OFFER_CODE : null,
+      allowMultipleQuantity: this.supportsMultipleQuantity(order),
     });
 
     if (codeRedemption) {
@@ -2499,6 +2505,8 @@ export class PackageStoreService {
       provider: StorePaymentProvider.APP_STORE,
 
       providerReference: verified.transactionId,
+
+      quantity: verified.quantity,
     });
 
     if (
@@ -3564,6 +3572,83 @@ export class PackageStoreService {
     };
   }
 
+  /**
+   * Google refunded some units of a multi-unit purchase. Returns false when
+   * the refund was not partial, so the caller handles it as before.
+   */
+  async applyGooglePlayPartialRefund(params: {
+    internalOrderId: string;
+    purchaseToken: string;
+    providerOrderId: string;
+  }): Promise<boolean> {
+    const current = await this.orderRepository.findOne({
+      where: { id: params.internalOrderId },
+      relations: ['snapshot', 'providerSnapshot'],
+    });
+
+    if (!current || current.snapshot.quantity <= 1) {
+      return false;
+    }
+
+    const remaining = await this.googlePlayBillingService.getUnrefundedQuantity(
+      {
+        productId: current.providerSnapshot.productId,
+        purchaseToken: params.purchaseToken,
+      },
+    );
+
+    if (remaining <= 0) {
+      return false;
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      const order = await this.getOrderGraphWithManager(
+        manager,
+        params.internalOrderId,
+      );
+
+      if (order.status !== StoreOrderStatus.COMPLETED) {
+        return;
+      }
+
+      const unitsBefore =
+        order.snapshot.quantity - order.reversal.refundedQuantity;
+
+      // Google can report the same refund more than once.
+      if (remaining >= unitsBefore) {
+        return;
+      }
+
+      const refundedUnits = unitsBefore - remaining;
+
+      const reversedFreezeCount = await this.walletService.reverseFreezeUnits(
+        order,
+        refundedUnits,
+        manager,
+      );
+
+      this.scaleOrderPricing(order, remaining, unitsBefore);
+
+      await manager.getRepository(StoreOrderPricing).save(order.pricing);
+
+      await this.addTimelineEvent(
+        manager,
+        order.id,
+        StoreTimelineEventType.REFUND_PROCESSED,
+        'Google Play partial refund processed',
+        `${refundedUnits} of ${order.snapshot.quantity} units were refunded.`,
+        {
+          providerOrderId: params.providerOrderId,
+          refundedUnits,
+          remainingUnits: remaining,
+          reversedFreezeCount,
+        },
+      );
+    });
+
+    return true;
+  }
+
   // =========================================================
   // Internal order processing
   // =========================================================
@@ -4058,11 +4143,57 @@ export class PackageStoreService {
     });
   }
 
+  /** Streak Freezes are counted, so several can be bought in one checkout. */
+  private supportsMultipleQuantity(order: StoreOrder): boolean {
+    return (
+      order.snapshot.packageType === StorePackageType.STREAK_FREEZE &&
+      order.snapshot.streakProtectionMode !==
+        StreakProtectionMode.MONTHLY_UNLIMITED &&
+      order.providerSnapshot.productType === StoreProviderProductType.CONSUMABLE
+    );
+  }
+
+  /** Orders are created for one unit; the store decides how many were paid. */
+  private async applyPurchasedQuantity(
+    order: StoreOrder,
+    quantity: number,
+    manager: EntityManager,
+  ): Promise<void> {
+    order.snapshot.quantity = quantity;
+    order.snapshot.freezeCount = (order.snapshot.freezeCount ?? 0) * quantity;
+
+    this.scaleOrderPricing(order, quantity, 1);
+
+    await manager.getRepository(StoreOrderPackageSnapshot).save(order.snapshot);
+    await manager.getRepository(StoreOrderPricing).save(order.pricing);
+  }
+
+  private scaleOrderPricing(
+    order: StoreOrder,
+    numerator: number,
+    denominator: number,
+  ): void {
+    const scale = (amount: string) =>
+      this.formatMoney(
+        Math.round(
+          (this.parseMoney(amount, 'Order amount') * numerator) / denominator,
+        ),
+      );
+
+    const { pricing } = order;
+
+    pricing.basePriceEur = scale(pricing.basePriceEur);
+    pricing.discountAmountEur = scale(pricing.discountAmountEur);
+    pricing.totalAmountEur = scale(pricing.totalAmountEur);
+    pricing.paymentAmount = scale(pricing.paymentAmount);
+  }
+
   private async completeOrder(params: {
     userId: string;
     orderId: string;
     provider: StorePaymentProvider;
     providerReference: string;
+    quantity?: number;
   }) {
     return this.dataSource.transaction(async (manager) => {
       const order = await this.getOrderGraphWithManager(
@@ -4158,6 +4289,13 @@ export class PackageStoreService {
         );
       }
 
+      const quantity = params.quantity ?? 1;
+
+      // Completed orders returned above, so this is applied only once.
+      if (quantity > 1) {
+        await this.applyPurchasedQuantity(order, quantity, manager);
+      }
+
       const paidAt = new Date();
 
       order.status = StoreOrderStatus.COMPLETED;
@@ -4204,6 +4342,7 @@ export class PackageStoreService {
         'Package resources credited',
         'The purchased package resources were added to the user balance.',
         {
+          quantity,
           voiceMinutes: order.snapshot.voiceMinutes ?? 0,
           textTokens: order.snapshot.textTokens ?? 0,
           freezeCount: order.snapshot.freezeCount ?? 0,
@@ -5172,6 +5311,8 @@ export class PackageStoreService {
         billingModel: order.snapshot.billingModel,
 
         marketingBadge: order.snapshot.marketingBadge,
+
+        quantity: order.snapshot.quantity,
 
         entitlements: {
           voiceMinutes: order.snapshot.voiceMinutes ?? 0,

@@ -48,6 +48,16 @@ export class StoreOrderPackageSnapshot {
   })
   packageDescription: string | null;
 
+  /**
+   * Units bought in one checkout. The entitlements and the order pricing
+   * already include every unit.
+   */
+  @Column({
+    type: 'integer',
+    default: 1,
+  })
+  quantity: number;
+
   @Column({
     type: 'enum',
     enum: StoreBillingModel,

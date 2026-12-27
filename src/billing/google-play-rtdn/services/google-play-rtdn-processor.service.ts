@@ -1112,8 +1112,38 @@ export class GooglePlayRtdnProcessorService {
       item.refundType ===
       GooglePlayVoidedRefundType.QUANTITY_BASED_PARTIAL_REFUND
     ) {
+      const partialMatch = await this.findInternalPurchase({
+        tokenHash,
+        providerOrderId: item.orderId,
+      });
+
+      if (
+        partialMatch?.domain === 'package_store' &&
+        (await this.packageStoreService.applyGooglePlayPartialRefund({
+          internalOrderId: partialMatch.transaction.orderId,
+          purchaseToken: item.purchaseToken,
+          providerOrderId: item.orderId,
+        }))
+      ) {
+        return {
+          authoritativePayload: null,
+
+          result: {
+            action: 'package_partial_refund_applied',
+
+            domain: 'package_store',
+
+            internalOrderId: partialMatch.transaction.orderId,
+
+            providerOrderId: item.orderId,
+
+            entitlementChanged: true,
+          },
+        };
+      }
+
       /*
-       * Current application purchases enforce quantity === 1.
+       * Other purchases enforce quantity === 1.
        * Record this for manual review rather than reversing
        * an unknown amount.
        */

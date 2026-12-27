@@ -61,6 +61,17 @@ export class ClaimDailyChallengeTaskDto {
   challengeDate?: string;
 }
 
+export class RestoreStreakDto {
+  /** Freezes the learner agreed to spend. */
+  @IsInt()
+  @Min(0)
+  freezeCount: number;
+
+  @IsOptional()
+  @IsDateString()
+  challengeDate?: string;
+}
+
 export class OpenDailyChestDto {
   @IsOptional()
   @IsDateString()

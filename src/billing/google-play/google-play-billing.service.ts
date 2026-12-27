@@ -197,6 +197,35 @@ export class GooglePlayBillingService implements OnModuleInit {
     };
   }
 
+  /** Units of a one-time purchase that have not been refunded. */
+  async getUnrefundedQuantity(params: {
+    productId: string;
+    purchaseToken: string;
+  }): Promise<number> {
+    this.assertRealVerificationEnabled();
+
+    const response = await this.googleRequest<GooglePlayProductPurchaseV2>({
+      method: 'GET',
+      url: this.buildProductV2Url(params.purchaseToken.trim()),
+    });
+
+    if (response.purchaseStateContext?.purchaseState === 'CANCELLED') {
+      return 0;
+    }
+
+    const quantity = response.productLineItem?.find(
+      (lineItem) => lineItem.productId === params.productId,
+    )?.productOfferDetails?.refundableQuantity;
+
+    if (quantity === undefined) {
+      throw new BadRequestException(
+        'Google Play did not return the remaining purchase quantity.',
+      );
+    }
+
+    return quantity;
+  }
+
   async consumeOneTimeProduct(params: {
     productId: string;
     purchaseToken: string;
