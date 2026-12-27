@@ -16,6 +16,7 @@ import {
   DailyChallengeQueryDto,
   OpenDailyChestDto,
   RecordLearningActivityDto,
+  RestoreStreakDto,
   StreakHistoryQueryDto,
 } from '../dto/daily-challenge.dto';
 import { DailyChallengesService } from '../services/daily-challenges.service';
@@ -82,6 +83,18 @@ export class DailyChallengesController {
   ) {
     return this.dailyChallengesService.openDailyChest(
       this.getCurrentUser(request),
+      dto.challengeDate,
+    );
+  }
+
+  @Post('streak/restore')
+  async restoreStreak(
+    @Body() dto: RestoreStreakDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.dailyChallengesService.restoreStreak(
+      this.getCurrentUser(request),
+      dto.freezeCount,
       dto.challengeDate,
     );
   }

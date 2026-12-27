@@ -109,6 +109,10 @@ export class DailyChallengesService {
       variationKey: planWithTasks.plan.variationKey,
       totalXp,
       streak,
+      streakRestore: await this.streakService.getRestoreOffer(
+        streak,
+        challengeDate,
+      ),
       xpBoost,
       tasks: this.applyCurrentTaskContent(
         this.sortProgress(progress),
@@ -329,6 +333,22 @@ export class DailyChallengesService {
       progress.claimedAt = new Date();
       await repository.save(progress);
     });
+
+    return this.getToday(user, challengeDate);
+  }
+
+  async restoreStreak(
+    user: DailyChallengeUser,
+    freezeCount: number,
+    challengeDateInput?: string,
+  ) {
+    const challengeDate = this.resolveChallengeDate(challengeDateInput);
+
+    await this.streakService.restoreLostStreak(
+      user.id,
+      freezeCount,
+      challengeDate,
+    );
 
     return this.getToday(user, challengeDate);
   }

@@ -48,6 +48,13 @@ export class StoreOrderReversal {
   })
   reversedCvCredits: number;
 
+  /** Units taken back by partial refunds while the order stays completed. */
+  @Column({
+    type: 'integer',
+    default: 0,
+  })
+  refundedQuantity: number;
+
   @Column({
     type: 'timestamptz',
     nullable: true,

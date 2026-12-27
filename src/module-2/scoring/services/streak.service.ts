@@ -1,4 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
@@ -17,6 +21,14 @@ export interface UserStreakSummary {
   longestDays: number;
   lastActivityDate: string | null;
   isUpdatedToday: boolean;
+}
+
+export interface StreakRestoreOffer {
+  lostStreakDays: number;
+  missedDays: number;
+  requiredFreezes: number;
+  availableFreezes: number;
+  restoredStreakDays: number;
 }
 
 interface MonthlyProtectionPeriod {
@@ -151,82 +163,219 @@ export class StreakService {
     return this.userStreakRepository.save(streak);
   }
 
+  /** What restoring the last lost streak costs, or null when none was lost. */
+  async getRestoreOffer(
+    streak: UserStreak,
+    currentDate?: string,
+    subscriptionRepository = this.subscriptionRepository,
+  ): Promise<StreakRestoreOffer | null> {
+    if (streak.lostStreakDays <= 0 || !streak.lostStreakLastDate) {
+      return null;
+    }
+
+    const lostLastDate = this.parseDate(streak.lostStreakLastDate);
+
+    // Days learned after the loss join the restored streak.
+    const missedUntil = streak.lastActivityDate
+      ? this.addDays(
+          this.parseDate(streak.lastActivityDate),
+          1 - streak.currentDays,
+        )
+      : this.parseDate(this.resolveActivityDate(currentDate));
+
+    const missedDays = this.diffDays(lostLastDate, missedUntil) - 1;
+
+    if (missedDays < 0) {
+      return null;
+    }
+
+    return {
+      lostStreakDays: streak.lostStreakDays,
+      missedDays,
+      requiredFreezes: await this.countUnprotectedDays(
+        streak.userId,
+        this.addDays(lostLastDate, 1),
+        missedDays,
+        subscriptionRepository,
+      ),
+      availableFreezes: streak.streakFreezeCount,
+      // Covered days count, as they do when a freeze is used automatically.
+      restoredStreakDays:
+        streak.lostStreakDays + missedDays + streak.currentDays,
+    };
+  }
+
+  /** `expectedFreezes` is the cost the learner agreed to. */
+  async restoreLostStreak(
+    userId: string,
+    expectedFreezes: number,
+    currentDate?: string,
+  ): Promise<UserStreak> {
+    await this.getUserStreak(userId, currentDate);
+
+    return this.userStreakRepository.manager.transaction(async (manager) => {
+      const repository = manager.getRepository(UserStreak);
+
+      const streak = await repository.findOne({
+        where: { userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      const offer =
+        streak &&
+        (await this.getRestoreOffer(
+          streak,
+          currentDate,
+          manager.getRepository(StoreSubscription),
+        ));
+
+      if (!streak || !offer) {
+        throw new BadRequestException('There is no lost streak to restore.');
+      }
+
+      if (offer.requiredFreezes !== expectedFreezes) {
+        throw new ConflictException(
+          'The number of missed days has changed. Please check it again.',
+        );
+      }
+
+      if (offer.requiredFreezes > streak.streakFreezeCount) {
+        throw new BadRequestException(
+          'You do not have enough Streak Freezes to restore this streak.',
+        );
+      }
+
+      if (!streak.lastActivityDate) {
+        const lastCoveredDate = this.addDays(
+          this.parseDate(streak.lostStreakLastDate!),
+          offer.missedDays,
+        );
+
+        streak.lastActivityDate = this.formatDate(lastCoveredDate);
+        streak.lastActivityAt = lastCoveredDate;
+      }
+
+      streak.streakFreezeCount -= offer.requiredFreezes;
+      streak.currentDays = offer.restoredStreakDays;
+      streak.longestDays = Math.max(streak.longestDays, streak.currentDays);
+      streak.lostStreakDays = 0;
+      streak.lostStreakLastDate = null;
+
+      return repository.save(streak);
+    });
+  }
+
+  private isExpired(streak: UserStreak, currentDate: string): boolean {
+    return (
+      Boolean(streak.lastActivityDate) &&
+      streak.currentDays > 0 &&
+      this.diffDays(
+        this.parseDate(streak.lastActivityDate!),
+        this.parseDate(currentDate),
+      ) > 1
+    );
+  }
+
   private async resetExpiredStreakIfNeeded(
     streak: UserStreak,
     currentDate: string,
   ): Promise<UserStreak> {
-    if (!streak.lastActivityDate || streak.currentDays <= 0) {
+    if (!this.isExpired(streak, currentDate)) {
       return streak;
     }
 
-    const lastDate = this.parseDate(streak.lastActivityDate);
+    // The app asks for the streak from several screens at once. The lock keeps
+    // a slower request from undoing a restore or a purchase.
+    return this.userStreakRepository.manager.transaction(async (manager) => {
+      const repository = manager.getRepository(UserStreak);
 
-    const today = this.parseDate(currentDate);
+      const locked = await repository.findOne({
+        where: { userId: streak.userId },
+        lock: { mode: 'pessimistic_write' },
+      });
 
-    const diffDays = this.diffDays(lastDate, today);
-
-    if (diffDays <= 1) {
-      return streak;
-    }
-
-    const missedDays = diffDays - 1;
-
-    const firstMissedDate = this.addDays(lastDate, 1);
-
-    const lastMissedDate = this.addDays(today, -1);
-
-    const monthlyPeriods = await this.findMonthlyProtectionPeriods(
-      streak.userId,
-      firstMissedDate,
-      lastMissedDate,
-    );
-
-    for (
-      let missedDayIndex = 0;
-      missedDayIndex < missedDays;
-      missedDayIndex += 1
-    ) {
-      const missedDate = this.addDays(firstMissedDate, missedDayIndex);
-
-      const protectedByMonthlyPlan = this.isDateProtectedByMonthlyPlan(
-        missedDate,
-        monthlyPeriods,
-      );
-
-      if (!protectedByMonthlyPlan) {
-        if (streak.streakFreezeCount <= 0) {
-          streak.currentDays = 0;
-          streak.lastActivityDate = null;
-          streak.lastActivityAt = null;
-
-          return this.userStreakRepository.save(streak);
-        }
-
-        // Finite freezes are consumed only when monthly
-        // protection does not cover the missed date.
-        streak.streakFreezeCount -= 1;
+      if (!locked || !this.isExpired(locked, currentDate)) {
+        return locked ?? streak;
       }
 
-      streak.currentDays += 1;
+      const lastDate = this.parseDate(locked.lastActivityDate!);
 
-      streak.longestDays = Math.max(streak.longestDays, streak.currentDays);
+      const missedDays =
+        this.diffDays(lastDate, this.parseDate(currentDate)) - 1;
 
-      streak.lastActivityDate = this.formatDate(missedDate);
+      const requiredFreezes = await this.countUnprotectedDays(
+        locked.userId,
+        this.addDays(lastDate, 1),
+        missedDays,
+        manager.getRepository(StoreSubscription),
+      );
 
-      streak.lastActivityAt = missedDate;
+      if (requiredFreezes > locked.streakFreezeCount) {
+        // Freezes that cannot save the streak are kept for restoring it.
+        locked.lostStreakDays = locked.currentDays;
+        locked.lostStreakLastDate = locked.lastActivityDate;
+        locked.currentDays = 0;
+        locked.lastActivityDate = null;
+        locked.lastActivityAt = null;
+
+        return repository.save(locked);
+      }
+
+      const lastMissedDate = this.addDays(lastDate, missedDays);
+
+      locked.streakFreezeCount -= requiredFreezes;
+      locked.currentDays += missedDays;
+      locked.longestDays = Math.max(locked.longestDays, locked.currentDays);
+      locked.lastActivityDate = this.formatDate(lastMissedDate);
+      locked.lastActivityAt = lastMissedDate;
+
+      return repository.save(locked);
+    });
+  }
+
+  /** Days that need a freeze because no monthly plan covered them. */
+  private async countUnprotectedDays(
+    userId: string,
+    firstDate: Date,
+    days: number,
+    subscriptionRepository: Repository<StoreSubscription>,
+  ): Promise<number> {
+    if (days <= 0) {
+      return 0;
     }
 
-    return this.userStreakRepository.save(streak);
+    const periods = await this.findMonthlyProtectionPeriods(
+      userId,
+      firstDate,
+      this.addDays(firstDate, days - 1),
+      subscriptionRepository,
+    );
+
+    let unprotectedDays = 0;
+
+    for (let index = 0; index < days; index += 1) {
+      if (
+        !this.isDateProtectedByMonthlyPlan(
+          this.addDays(firstDate, index),
+          periods,
+        )
+      ) {
+        unprotectedDays += 1;
+      }
+    }
+
+    return unprotectedDays;
   }
 
   private async findMonthlyProtectionPeriods(
     userId: string,
     rangeStart: Date,
     rangeEnd: Date,
+    subscriptionRepository: Repository<StoreSubscription>,
   ): Promise<MonthlyProtectionPeriod[]> {
     const rangeEndExclusive = this.addDays(rangeEnd, 1);
 
-    const subscriptions = await this.subscriptionRepository
+    const subscriptions = await subscriptionRepository
       .createQueryBuilder('subscription')
       .innerJoin(
         StoreOrderPackageSnapshot,

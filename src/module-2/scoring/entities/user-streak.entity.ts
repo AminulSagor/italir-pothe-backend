@@ -31,6 +31,14 @@ export class UserStreak {
   @Column({ type: 'integer', default: 0 })
   streakFreezeCount: number;
 
+  /** Length of the last lost streak, kept so freezes can restore it. */
+  @Column({ type: 'integer', default: 0 })
+  lostStreakDays: number;
+
+  /** Last day that belonged to the lost streak. */
+  @Column({ type: 'date', nullable: true })
+  lostStreakLastDate: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

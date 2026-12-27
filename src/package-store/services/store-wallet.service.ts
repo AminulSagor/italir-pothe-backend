@@ -360,7 +360,7 @@ export class StoreWalletService {
   async grantOrder(order: StoreOrder, manager: EntityManager) {
     const wallet = await this.getOrCreateWallet(order.userId, manager, true);
 
-    const streak = await this.getOrCreateStreak(order.userId, manager);
+    const streak = await this.getOrCreateStreak(order.userId, manager, true);
 
     const snapshot = order.snapshot;
     const reversal = order.reversal;
@@ -473,7 +473,7 @@ export class StoreWalletService {
   async reverseOrder(order: StoreOrder, manager: EntityManager) {
     const wallet = await this.getOrCreateWallet(order.userId, manager, true);
 
-    const streak = await this.getOrCreateStreak(order.userId, manager);
+    const streak = await this.getOrCreateStreak(order.userId, manager, true);
 
     const snapshot = order.snapshot;
     const reversal = order.reversal;
@@ -527,12 +527,22 @@ export class StoreWalletService {
 
       reversal.reversedFreezeCount = 0;
     } else {
-      reversal.reversedFreezeCount = Math.min(
+      const freezeCount = snapshot.freezeCount ?? 0;
+
+      // Partial refunds already took back the freezes of their units.
+      const refundedFreezes =
+        (freezeCount / snapshot.quantity) * reversal.refundedQuantity;
+
+      const reversedNow = Math.min(
         streak.streakFreezeCount,
-        snapshot.freezeCount ?? 0,
+        freezeCount - refundedFreezes,
       );
 
-      streak.streakFreezeCount -= reversal.reversedFreezeCount;
+      streak.streakFreezeCount -= reversedNow;
+
+      reversal.reversedFreezeCount =
+        reversedNow +
+        (reversal.refundedQuantity > 0 ? reversal.reversedFreezeCount : 0);
     }
 
     await manager.getRepository(UserStoreWallet).save(wallet);
@@ -542,6 +552,31 @@ export class StoreWalletService {
     await manager.getRepository(StoreOrderReversal).save(reversal);
 
     return this.mapBalances(order.userId, wallet, manager);
+  }
+
+  /** Takes back the unused freezes of refunded units of an active order. */
+  async reverseFreezeUnits(
+    order: StoreOrder,
+    units: number,
+    manager: EntityManager,
+  ): Promise<number> {
+    const streak = await this.getOrCreateStreak(order.userId, manager, true);
+
+    const { snapshot, reversal } = order;
+
+    const reversedNow = Math.min(
+      streak.streakFreezeCount,
+      ((snapshot.freezeCount ?? 0) / snapshot.quantity) * units,
+    );
+
+    streak.streakFreezeCount -= reversedNow;
+    reversal.reversedFreezeCount += reversedNow;
+    reversal.refundedQuantity += units;
+
+    await manager.getRepository(UserStreak).save(streak);
+    await manager.getRepository(StoreOrderReversal).save(reversal);
+
+    return reversedNow;
   }
 
   async getOrCreateCvEconomyConfig(manager?: EntityManager) {
@@ -670,13 +705,18 @@ export class StoreWalletService {
     return wallet;
   }
 
-  private async getOrCreateStreak(userId: string, manager: EntityManager) {
+  private async getOrCreateStreak(
+    userId: string,
+    manager: EntityManager,
+    lock = false,
+  ) {
     const repository = manager.getRepository(UserStreak);
 
     let streak = await repository.findOne({
       where: {
         userId,
       },
+      ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : {}),
     });
 
     if (!streak) {
