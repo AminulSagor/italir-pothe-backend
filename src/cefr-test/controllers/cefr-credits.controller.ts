@@ -1,0 +1,59 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface';
+import { CefrPacksQueryDto, RequestCefrRefundDto } from '../dto/cefr-credits.dto';
+import { CefrPricingService } from '../services/cefr-pricing.service';
+import { CefrPurchasesService } from '../services/cefr-purchases.service';
+
+/** Buying itself uses the existing package-store order endpoints. */
+@Controller('cefr/credits')
+@UseGuards(JwtAuthGuard)
+export class CefrCreditsController {
+  constructor(
+    private readonly pricingService: CefrPricingService,
+    private readonly purchasesService: CefrPurchasesService,
+  ) {}
+
+  @Get('packs')
+  async getPacks(@Query() query: CefrPacksQueryDto) {
+    return this.pricingService.getPacks(query.provider);
+  }
+
+  @Get('purchases')
+  async getPurchases(@Req() request: AuthenticatedRequest) {
+    return this.purchasesService.getUserPurchases(this.requireUserId(request));
+  }
+
+  @Post('purchases/:orderId/refund-request')
+  async requestRefund(
+    @Req() request: AuthenticatedRequest,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: RequestCefrRefundDto,
+  ) {
+    return this.purchasesService.requestRefund(
+      this.requireUserId(request),
+      orderId,
+      dto.reason,
+    );
+  }
+
+  private requireUserId(request: AuthenticatedRequest): string {
+    const userId = request.user?.id ?? request.user?.sub;
+    if (!userId) {
+      throw new UnauthorizedException('Authenticated user is required');
+    }
+    return userId;
+  }
+}

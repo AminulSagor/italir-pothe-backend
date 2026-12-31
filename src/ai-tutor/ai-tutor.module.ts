@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { CefrTestModule } from '../cefr-test/cefr-test.module';
 import { PackageStoreModule } from '../package-store/package-store.module';
 import { AiTutorController } from './ai-tutor.controller';
 import { AiTutorService } from './ai-tutor.service';
@@ -17,6 +18,7 @@ import { DevicesModule } from '../devices/devices.module';
 @Module({
   imports: [
     AiConsentModule,
+    CefrTestModule,
     DevicesModule,
     PackageStoreModule,
     TypeOrmModule.forFeature([

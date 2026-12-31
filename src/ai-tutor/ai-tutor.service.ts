@@ -19,6 +19,7 @@ import {
   TranscribeAiTutorLevelTestDto,
 } from './dto/ai-tutor.dto';
 import { AiTutorLearnerProfile } from './entities/ai-tutor-learner-profile.entity';
+import { CefrAccessService } from '../cefr-test/services/cefr-access.service';
 import { StoreWalletService } from '../package-store/services/store-wallet.service';
 import { AiTutorUsageService } from './ai-tutor-usage.service';
 import { AiTutorLiveSessionService } from './ai-tutor-live-session.service';
@@ -76,6 +77,7 @@ export class AiTutorService {
     private readonly geminiLiveService: GeminiLiveService,
     private readonly dataSource: DataSource,
     private readonly userDeviceService: UserDeviceService,
+    private readonly cefrAccessService: CefrAccessService,
   ) {}
 
   async startVoiceSession(
@@ -374,12 +376,13 @@ export class AiTutorService {
   }
 
   async getLevelTestProfile(userId: string) {
-    const [profileEntity, balances] = await Promise.all([
-      this.profileRepository.findOne({ where: { userId } }),
-      this.walletService.getBalances(userId),
-    ]);
-    const maxAttempts = this.levelTestMaxAttempts;
-    const attemptsUsed = profileEntity?.attemptCount ?? 0;
+    const [profileEntity, balances, maxAttempts, attemptsUsed] =
+      await Promise.all([
+        this.profileRepository.findOne({ where: { userId } }),
+        this.walletService.getBalances(userId),
+        this.cefrAccessService.getFreeTestLimit(),
+        this.cefrAccessService.getTestsTaken(userId),
+      ]);
     const hasPaidAccess = this.hasAiCredit(balances);
     return {
       profile: profileEntity ? this.toProfilePayload(profileEntity) : null,
@@ -559,22 +562,13 @@ After at least ${questionRange.min} answers, call complete_level_test_speaking a
     return { min, max };
   }
 
-  private get levelTestMaxAttempts(): number {
-    const configured = Number(
-      this.configService.get<string>('AI_TUTOR_LEVEL_TEST_MAX_ATTEMPTS') ?? 3,
-    );
-    return Number.isInteger(configured) && configured > 0 ? configured : 3;
-  }
-
   private async assertLevelTestAttemptAvailable(userId: string) {
-    const [profile, balances] = await Promise.all([
-      this.profileRepository.findOne({ where: { userId } }),
+    const [balances, maxAttempts, attemptsUsed] = await Promise.all([
       this.walletService.getBalances(userId),
+      this.cefrAccessService.getFreeTestLimit(),
+      this.cefrAccessService.getTestsTaken(userId),
     ]);
-    if (
-      (profile?.attemptCount ?? 0) >= this.levelTestMaxAttempts &&
-      !this.hasAiCredit(balances)
-    ) {
+    if (attemptsUsed >= maxAttempts && !this.hasAiCredit(balances)) {
       throw new ForbiddenException(
         'The maximum number of free level-test attempts has been reached.',
       );
@@ -661,10 +655,12 @@ Recent mistake tags: ${JSON.stringify(options.recentMistakeTags.slice(0, 12))}`.
         userId,
         manager,
       );
-      if (
-        (existing?.attemptCount ?? 0) >= this.levelTestMaxAttempts &&
-        !this.hasAiCredit(balances)
-      ) {
+      const maxAttempts = await this.cefrAccessService.getFreeTestLimit(manager);
+      const attemptsUsed = await this.cefrAccessService.getTestsTaken(
+        userId,
+        manager,
+      );
+      if (attemptsUsed >= maxAttempts && !this.hasAiCredit(balances)) {
         throw new ForbiddenException(
           'The maximum number of free level-test attempts has been reached.',
         );
@@ -681,7 +677,23 @@ Recent mistake tags: ${JSON.stringify(options.recentMistakeTags.slice(0, 12))}`.
             completedAt: new Date(profile.completedAt),
             attemptCount: 1,
           });
-      return repository.save(entity);
+      const savedProfile = await repository.save(entity);
+      await this.cefrAccessService.recordCompletedTest(
+        userId,
+        attemptsUsed + 1,
+        {
+          speakingLevel: savedProfile.speakingLevel,
+          vocabularyLevel: savedProfile.vocabularyLevel,
+          grammarLevel: savedProfile.grammarLevel,
+          finalLevel: savedProfile.finalLevel,
+          summary: savedProfile.summary,
+          strengths: savedProfile.strengths,
+          focusAreas: savedProfile.focusAreas,
+          completedAt: savedProfile.completedAt,
+        },
+        manager,
+      );
+      return savedProfile;
     });
 
     return this.toProfilePayload(saved);

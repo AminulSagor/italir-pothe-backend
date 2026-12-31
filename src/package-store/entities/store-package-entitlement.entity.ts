@@ -49,6 +49,13 @@ export class StorePackageEntitlement {
   })
   cvCreditCount: number | null;
 
+  /** CEFR level test credits. */
+  @Column({
+    type: 'integer',
+    nullable: true,
+  })
+  cefrCreditCount: number | null;
+
   @Column({
     type: 'enum',
     enum: StreakProtectionMode,
