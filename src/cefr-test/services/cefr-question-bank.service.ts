@@ -41,6 +41,15 @@ interface DraftQuestion {
   answer: CefrQuestionAnswer;
 }
 
+/** The AI sometimes sends the bare list instead of { key: list }. */
+const readList = (
+  response: Record<string, unknown>,
+  key: string,
+): unknown[] => {
+  const list: unknown = Array.isArray(response) ? response : response[key];
+  return Array.isArray(list) ? list : [];
+};
+
 @Injectable()
 export class CefrQuestionBankService {
   private readonly logger = new Logger(CefrQuestionBankService.name);
@@ -258,7 +267,7 @@ export class CefrQuestionBankService {
         timeoutMs: AI_TIMEOUT_MS,
       },
     );
-    const items = Array.isArray(response.questions) ? response.questions : [];
+    const items = readList(response, 'questions');
     return items.slice(0, specs.length).flatMap((item): DraftQuestion[] => {
       try {
         const raw = asJson(item);
@@ -300,9 +309,7 @@ export class CefrQuestionBankService {
         timeoutMs: AI_TIMEOUT_MS,
       },
     );
-    const results = (
-      Array.isArray(response.results) ? response.results : []
-    ).filter(
+    const results = readList(response, 'results').filter(
       (entry): entry is Record<string, unknown> =>
         !!entry && typeof entry === 'object' && !Array.isArray(entry),
     );
