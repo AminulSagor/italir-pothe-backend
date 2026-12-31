@@ -203,16 +203,52 @@ export class GeminiLiveService {
     }
   }
 
+  /** Runs one text prompt on the level-test model and returns its JSON. */
+  async generateJson(
+    prompt: string,
+    options: { operation: string; temperature: number; timeoutMs: number },
+  ): Promise<Record<string, unknown>> {
+    const response = await this.requestJson(
+      `${GEMINI_API_BASE}/models/${encodeURIComponent(this.levelTestModel)}:generateContent`,
+      {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: options.temperature,
+          responseMimeType: 'application/json',
+        },
+      },
+      options.operation,
+      options.timeoutMs,
+    );
+    const root = this.asRecord(response);
+    const candidates = Array.isArray(root?.candidates) ? root.candidates : [];
+    const content = this.asRecord(this.asRecord(candidates[0])?.content);
+    const parts = Array.isArray(content?.parts) ? content.parts : [];
+    const text = this.readString(this.asRecord(parts[0])?.text);
+    try {
+      const parsed = this.asRecord(JSON.parse(text ?? '') as unknown);
+      if (parsed) return parsed;
+    } catch {
+      // Reported below together with empty responses.
+    }
+    throw new BadGatewayException(
+      `Gemini returned invalid JSON for ${options.operation}`,
+    );
+  }
+
   private async requestJson(
     url: string,
     body: Record<string, unknown>,
     operation: string,
+    timeoutOverrideMs?: number,
   ): Promise<unknown> {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
     if (!apiKey) {
       throw new ServiceUnavailableException('Gemini Live is not configured');
     }
-    const timeoutMs = this.numberConfig('GEMINI_REQUEST_TIMEOUT_MS', 20_000);
+    const timeoutMs =
+      timeoutOverrideMs ??
+      this.numberConfig('GEMINI_REQUEST_TIMEOUT_MS', 20_000);
     const abortController = new AbortController();
     const timeout = setTimeout(() => abortController.abort(), timeoutMs);
     try {

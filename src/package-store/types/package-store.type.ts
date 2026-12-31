@@ -5,6 +5,7 @@ export enum StorePackageType {
   STREAK_FREEZE = 'streak_freeze',
   CV_CREDIT = 'cv_credit',
   AD_FREE = 'ad_free',
+  CEFR_CREDIT = 'cefr_credit',
 }
 
 export enum CvGenerationChargeSource {
@@ -97,6 +98,7 @@ export enum PurchaseHistoryCategory {
   STREAK_FREEZE = 'streak_freeze',
   CV_CREDIT = 'cv_credit',
   AD_FREE = 'ad_free',
+  CEFR_CREDIT = 'cefr_credit',
 }
 
 export enum PurchaseHistorySortBy {

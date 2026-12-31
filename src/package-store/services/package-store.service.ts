@@ -479,6 +479,7 @@ export class PackageStoreService {
   // =========================================================
 
   async createPackage(dto: CreateStorePackageDto) {
+    this.assertNotCefrPackage(dto.packageType);
     this.validateAdFreePackageCreation(dto);
     const normalized = this.normalizePackageValues(dto.packageType, {
       priceEur: dto.priceEur,
@@ -633,6 +634,11 @@ export class PackageStoreService {
       queryBuilder.andWhere('storePackage.packageType = :packageType', {
         packageType: query.packageType,
       });
+    } else {
+      // CEFR credits have their own screens.
+      queryBuilder.andWhere('storePackage.packageType != :cefrType', {
+        cefrType: StorePackageType.CEFR_CREDIT,
+      });
     }
 
     if (query.status) {
@@ -681,6 +687,7 @@ export class PackageStoreService {
 
   async updatePackage(packageId: string, dto: UpdateStorePackageDto) {
     const current = await this.getPackageById(packageId);
+    this.assertNotCefrPackage(current.packageType);
 
     if (current.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
@@ -781,6 +788,7 @@ export class PackageStoreService {
     dto: CreateStoreProviderProductDto,
   ) {
     const storePackage = await this.getPackageById(packageId);
+    this.assertNotCefrPackage(storePackage.packageType);
 
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
@@ -873,6 +881,7 @@ export class PackageStoreService {
     dto: UpdateStoreProviderProductDto,
   ) {
     const storePackage = await this.getPackageById(packageId);
+    this.assertNotCefrPackage(storePackage.packageType);
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
         'Ad-Free store mappings are immutable after package creation.',
@@ -995,6 +1004,7 @@ export class PackageStoreService {
 
   async deleteProviderProduct(packageId: string, providerProductId: string) {
     const storePackage = await this.getPackageById(packageId);
+    this.assertNotCefrPackage(storePackage.packageType);
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
         'Ad-Free store mappings are removed only with their package.',
@@ -1031,6 +1041,7 @@ export class PackageStoreService {
 
   async archivePackage(packageId: string) {
     const storePackage = await this.getPackageById(packageId);
+    this.assertNotCefrPackage(storePackage.packageType);
 
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       await this.dataSource.transaction(async (manager) => {
@@ -1091,6 +1102,7 @@ export class PackageStoreService {
 
   async restorePackage(packageId: string) {
     const storePackage = await this.getPackageById(packageId);
+    this.assertNotCefrPackage(storePackage.packageType);
 
     storePackage.status = StorePackageStatus.PUBLISHED;
 
@@ -1304,6 +1316,11 @@ export class PackageStoreService {
     if (query.packageType) {
       queryBuilder.andWhere('storePackage.packageType = :packageType', {
         packageType: query.packageType,
+      });
+    } else {
+      // CEFR credits have their own screens.
+      queryBuilder.andWhere('storePackage.packageType != :cefrType', {
+        cefrType: StorePackageType.CEFR_CREDIT,
       });
     }
 
@@ -1718,6 +1735,7 @@ export class PackageStoreService {
           textTokens: storePackage.entitlement.textTokens,
           freezeCount: storePackage.entitlement.freezeCount,
           cvCreditCount: storePackage.entitlement.cvCreditCount,
+          cefrCreditCount: storePackage.entitlement.cefrCreditCount,
           streakProtectionMode: storePackage.entitlement.streakProtectionMode,
           protectionDurationDays:
             storePackage.entitlement.protectionDurationDays,
@@ -3345,6 +3363,7 @@ export class PackageStoreService {
           error,
           preserveProviderCompleted: false,
         });
+        await this.walletService.releaseCefrRefundHold(params.orderId);
 
         throw error;
       }
@@ -3397,6 +3416,10 @@ export class PackageStoreService {
 
       if (order.status !== StoreOrderStatus.COMPLETED) {
         throw new BadRequestException('Only completed orders can be refunded.');
+      }
+
+      if (order.snapshot.packageType === StorePackageType.CEFR_CREDIT) {
+        await this.walletService.holdCefrCreditsForRefund(order.id, manager);
       }
 
       await this.walletService.reverseOrder(order, manager);
@@ -3621,11 +3644,19 @@ export class PackageStoreService {
 
       const refundedUnits = unitsBefore - remaining;
 
-      const reversedFreezeCount = await this.walletService.reverseFreezeUnits(
-        order,
-        refundedUnits,
-        manager,
-      );
+      const isCefr =
+        order.snapshot.packageType === StorePackageType.CEFR_CREDIT;
+      const reversedCount = isCefr
+        ? await this.walletService.reverseCefrUnits(
+            order,
+            refundedUnits,
+            manager,
+          )
+        : await this.walletService.reverseFreezeUnits(
+            order,
+            refundedUnits,
+            manager,
+          );
 
       this.scaleOrderPricing(order, remaining, unitsBefore);
 
@@ -3641,7 +3672,9 @@ export class PackageStoreService {
           providerOrderId: params.providerOrderId,
           refundedUnits,
           remainingUnits: remaining,
-          reversedFreezeCount,
+          ...(isCefr
+            ? { reversedCefrCredits: reversedCount }
+            : { reversedFreezeCount: reversedCount }),
         },
       );
     });
@@ -3734,6 +3767,13 @@ export class PackageStoreService {
         throw new BadRequestException(
           'Only a completed package order can be refunded.',
         );
+      }
+
+      if (
+        order.snapshot.packageType === StorePackageType.CEFR_CREDIT &&
+        (!operation || operation.status === ProviderRefundStatus.FAILED)
+      ) {
+        await this.walletService.holdCefrCreditsForRefund(order.id, manager);
       }
 
       if (!operation) {
@@ -4145,6 +4185,10 @@ export class PackageStoreService {
 
   /** Streak Freezes are counted, so several can be bought in one checkout. */
   private supportsMultipleQuantity(order: StoreOrder): boolean {
+    if (order.snapshot.packageType === StorePackageType.CEFR_CREDIT) {
+      return true;
+    }
+
     return (
       order.snapshot.packageType === StorePackageType.STREAK_FREEZE &&
       order.snapshot.streakProtectionMode !==
@@ -4160,7 +4204,13 @@ export class PackageStoreService {
     manager: EntityManager,
   ): Promise<void> {
     order.snapshot.quantity = quantity;
-    order.snapshot.freezeCount = (order.snapshot.freezeCount ?? 0) * quantity;
+
+    if (order.snapshot.packageType === StorePackageType.CEFR_CREDIT) {
+      order.snapshot.cefrCreditCount =
+        (order.snapshot.cefrCreditCount ?? 0) * quantity;
+    } else {
+      order.snapshot.freezeCount = (order.snapshot.freezeCount ?? 0) * quantity;
+    }
 
     this.scaleOrderPricing(order, quantity, 1);
 
@@ -4347,6 +4397,7 @@ export class PackageStoreService {
           textTokens: order.snapshot.textTokens ?? 0,
           freezeCount: order.snapshot.freezeCount ?? 0,
           cvCreditCount: order.snapshot.cvCreditCount ?? 0,
+          cefrCreditCount: order.snapshot.cefrCreditCount ?? 0,
           streakProtectionMode: order.snapshot.streakProtectionMode,
         },
       );
@@ -4581,6 +4632,45 @@ export class PackageStoreService {
         'Your Ad-Free subscription is managed in the other app store. Change or cancel it there.',
       );
     }
+  }
+
+  /** The Subscription Hub owns CEFR packages and keeps prices in step. */
+  private assertNotCefrPackage(packageType: StorePackageType): void {
+    if (packageType === StorePackageType.CEFR_CREDIT) {
+      throw new BadRequestException(
+        'CEFR credit packages are managed from the Subscription Hub.',
+      );
+    }
+  }
+
+  /**
+   * Locks a store product ID and returns its current package mapping. Throws
+   * when a course or another kind of package already sells this product.
+   */
+  async claimCefrProviderProduct(
+    manager: EntityManager,
+    provider: StorePaymentProvider,
+    productId: string,
+  ): Promise<StorePackageProviderProduct | null> {
+    await this.lockProviderProductIdentity(manager, provider, productId);
+    await this.assertProductNotMappedToCourse(provider, productId, manager);
+    const existing = await manager
+      .getRepository(StorePackageProviderProduct)
+      .findOne({
+        where: { provider, productId },
+        relations: { package: true },
+      });
+
+    if (
+      existing &&
+      existing.package?.packageType !== StorePackageType.CEFR_CREDIT
+    ) {
+      throw new ConflictException(
+        `The store product ID ${productId} is already used by another package.`,
+      );
+    }
+
+    return existing;
   }
 
   private validateAdFreePackageCreation(dto: CreateStorePackageDto): void {
@@ -5323,6 +5413,8 @@ export class PackageStoreService {
 
           cvCredits: order.snapshot.cvCreditCount ?? 0,
 
+          cefrCredits: order.snapshot.cefrCreditCount ?? 0,
+
           streakProtectionMode: order.snapshot.streakProtectionMode,
 
           protectionDurationDays: order.snapshot.protectionDurationDays,
@@ -5697,6 +5789,10 @@ export class PackageStoreService {
 
     if (packageType === StorePackageType.AD_FREE) {
       return PurchaseHistoryCategory.AD_FREE;
+    }
+
+    if (packageType === StorePackageType.CEFR_CREDIT) {
+      return PurchaseHistoryCategory.CEFR_CREDIT;
     }
 
     return PurchaseHistoryCategory.CV_CREDIT;
