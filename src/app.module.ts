@@ -58,6 +58,7 @@ import { RewardedAdsModule } from './rewarded-ads/rewarded-ads.module';
 import { ProEntitlementsModule } from './pro-entitlements/pro-entitlements.module';
 import { ClientRuntimeConfigModule } from './client-runtime-config/client-runtime-config.module';
 import { AudioManagementModule } from './audio-management/audio-management.module';
+import { PlayLearnModule } from './play-learn/play-learn.module';
 
 @Module({
   imports: [
@@ -150,6 +151,7 @@ import { AudioManagementModule } from './audio-management/audio-management.modul
     ProEntitlementsModule,
     ClientRuntimeConfigModule,
     AudioManagementModule,
+    PlayLearnModule,
   ],
   controllers: [AppController],
   providers: [AppService],

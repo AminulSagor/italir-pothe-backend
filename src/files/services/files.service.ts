@@ -1300,6 +1300,7 @@ export class FilesService {
       FilePurpose.CV_TEMPLATE_THUMBNAIL,
       FilePurpose.CV_GENERATED_IMAGE,
       FilePurpose.CV_REFERENCE_IMAGE,
+      FilePurpose.PLAY_LEARN_IMAGE,
     ];
 
     const audioPurposes = [
@@ -1308,6 +1309,7 @@ export class FilesService {
       FilePurpose.EXAM_SPEAKING_AUDIO,
       FilePurpose.SURVIVAL_AUDIO,
       FilePurpose.SKILL_BUILDER_AUDIO,
+      FilePurpose.PLAY_LEARN_AUDIO,
     ];
 
     const videoPurposes = [
