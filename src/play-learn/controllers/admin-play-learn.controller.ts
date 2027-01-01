@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseEnumPipe,
   ParseUUIDPipe,
@@ -22,15 +24,19 @@ import {
   SavePlayLearnRegionDto,
 } from '../dto/play-learn-map.dto';
 import {
+  CheckPlayLearnQuestionsDto,
   CreatePlayLearnQuestionDto,
+  CreatePlayLearnQuestionsDto,
   PlayLearnMilestoneQuestionListQueryDto,
   PlayLearnQuestionListQueryDto,
   SetPlayLearnPassMarkDto,
   UpdatePlayLearnQuestionDto,
   UpdatePlayLearnQuestionStatusDto,
 } from '../dto/play-learn-question.dto';
+import { PlayLearnStudentListQueryDto } from '../dto/play-learn-student-list.dto';
 import { PlayLearnMapService } from '../services/play-learn-map.service';
 import { PlayLearnQuestionsService } from '../services/play-learn-questions.service';
+import { PlayLearnStudentsService } from '../services/play-learn-students.service';
 import { PlayLearnTrailsService } from '../services/play-learn-trails.service';
 import { PlayLearnSkill } from '../types/play-learn.type';
 
@@ -41,8 +47,14 @@ export class AdminPlayLearnController {
   constructor(
     private readonly mapService: PlayLearnMapService,
     private readonly questionsService: PlayLearnQuestionsService,
+    private readonly studentsService: PlayLearnStudentsService,
     private readonly trailsService: PlayLearnTrailsService,
   ) {}
+
+  @Get('students')
+  async getStudents(@Query() query: PlayLearnStudentListQueryDto) {
+    return this.studentsService.list(query);
+  }
 
   @Get('map')
   async getMap() {
@@ -107,6 +119,24 @@ export class AdminPlayLearnController {
     @Body() dto: CreatePlayLearnQuestionDto,
   ) {
     return this.questionsService.create(milestoneId, skill, dto);
+  }
+
+  @Post('skills/:skill/questions/check')
+  @HttpCode(HttpStatus.OK)
+  checkQuestions(
+    @Param('skill', new ParseEnumPipe(PlayLearnSkill)) skill: PlayLearnSkill,
+    @Body() dto: CheckPlayLearnQuestionsDto,
+  ) {
+    return this.questionsService.checkMany(skill, dto);
+  }
+
+  @Post('milestones/:milestoneId/skills/:skill/questions/bulk')
+  async createQuestions(
+    @Param('milestoneId', ParseUUIDPipe) milestoneId: string,
+    @Param('skill', new ParseEnumPipe(PlayLearnSkill)) skill: PlayLearnSkill,
+    @Body() dto: CreatePlayLearnQuestionsDto,
+  ) {
+    return this.questionsService.createMany(milestoneId, skill, dto);
   }
 
   @Put('milestones/:milestoneId/skills/:skill/pass-mark')

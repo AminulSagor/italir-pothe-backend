@@ -1,5 +1,8 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsEnum,
   IsIn,
   IsInt,
@@ -9,6 +12,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 
 import { PLAY_LEARN_QUESTION_TYPE_IDS } from '../constants/play-learn-question-types.constant';
@@ -17,6 +21,8 @@ import {
   PlayLearnQuestionStatus,
   PlayLearnSkill,
 } from '../types/play-learn.type';
+
+const MAX_BULK_QUESTIONS = 500;
 
 const Trim = () =>
   Transform(({ value }: { value: unknown }) =>
@@ -47,6 +53,41 @@ export class UpdatePlayLearnQuestionDto {
 export class CreatePlayLearnQuestionDto extends UpdatePlayLearnQuestionDto {
   @IsIn(PLAY_LEARN_QUESTION_TYPE_IDS)
   type: string;
+}
+
+/** A row of a CSV file. Its mistakes are reported, not refused. */
+export class PlayLearnBulkRowDto {
+  @IsIn(PLAY_LEARN_QUESTION_TYPE_IDS)
+  type: string;
+
+  @IsObject()
+  content: Record<string, unknown>;
+
+  @Trim()
+  @IsString()
+  correctFeedback: string;
+
+  @Trim()
+  @IsString()
+  incorrectFeedback: string;
+}
+
+export class CheckPlayLearnQuestionsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_BULK_QUESTIONS)
+  @ValidateNested({ each: true })
+  @Type(() => PlayLearnBulkRowDto)
+  questions: PlayLearnBulkRowDto[];
+}
+
+export class CreatePlayLearnQuestionsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_BULK_QUESTIONS)
+  @ValidateNested({ each: true })
+  @Type(() => CreatePlayLearnQuestionDto)
+  questions: CreatePlayLearnQuestionDto[];
 }
 
 export class UpdatePlayLearnQuestionStatusDto {

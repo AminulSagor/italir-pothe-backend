@@ -24,6 +24,7 @@ import { PlayLearnOpenAnswersService } from './services/play-learn-open-answers.
 import { PlayLearnProgressService } from './services/play-learn-progress.service';
 import { PlayLearnQuestionsService } from './services/play-learn-questions.service';
 import { PlayLearnSessionsService } from './services/play-learn-sessions.service';
+import { PlayLearnStudentsService } from './services/play-learn-students.service';
 import { PlayLearnTrailsService } from './services/play-learn-trails.service';
 
 @Module({
@@ -54,6 +55,7 @@ import { PlayLearnTrailsService } from './services/play-learn-trails.service';
     PlayLearnProgressService,
     PlayLearnQuestionsService,
     PlayLearnSessionsService,
+    PlayLearnStudentsService,
     PlayLearnTrailsService,
   ],
 })

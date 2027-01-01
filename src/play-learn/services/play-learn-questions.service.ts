@@ -11,7 +11,9 @@ import {
   PLAY_LEARN_QUESTION_TYPES,
 } from '../constants/play-learn-question-types.constant';
 import {
+  CheckPlayLearnQuestionsDto,
   CreatePlayLearnQuestionDto,
+  CreatePlayLearnQuestionsDto,
   PlayLearnMilestoneQuestionListQueryDto,
   PlayLearnQuestionListQueryDto,
   UpdatePlayLearnQuestionDto,
@@ -30,6 +32,8 @@ import {
 } from '../utils/play-learn-question-content.util';
 import { PlayLearnMediaService } from './play-learn-media.service';
 import { PlayLearnTrailsService } from './play-learn-trails.service';
+
+const MAX_FEEDBACK_LENGTH = 500;
 
 /** The question bank of a milestone. */
 @Injectable()
@@ -177,11 +181,7 @@ export class PlayLearnQuestionsService {
     skill: PlayLearnSkill,
     dto: CreatePlayLearnQuestionDto,
   ) {
-    if (PLAY_LEARN_QUESTION_TYPES[dto.type].skill !== skill) {
-      throw new BadRequestException(
-        `${dto.type} is not a ${skill} question type.`,
-      );
-    }
+    this.assertSkill(skill, dto.type);
     const question = this.questionRepository.create({
       milestoneId,
       skill,
@@ -194,6 +194,61 @@ export class PlayLearnQuestionsService {
       return manager.save(question);
     });
     return this.toDetails(saved);
+  }
+
+  /** Says what is wrong in each row of a CSV file. Saves nothing. */
+  checkMany(skill: PlayLearnSkill, { questions }: CheckPlayLearnQuestionsDto) {
+    return {
+      rows: questions.map((row) => {
+        this.assertSkill(skill, row.type);
+        const type = PLAY_LEARN_QUESTION_TYPES[row.type];
+        const { content, invalid, missing } = this.readForm(row.type, row);
+        return {
+          title: readQuestionTitle(type, content),
+          mediaStatus: readMediaStatus(type, content),
+          invalid,
+          missing,
+        };
+      }),
+    };
+  }
+
+  /** Saves every row, or none when one of them is refused. */
+  async createMany(
+    milestoneId: string,
+    skill: PlayLearnSkill,
+    dto: CreatePlayLearnQuestionsDto,
+  ) {
+    const problems: string[] = [];
+    // Students get questions in the order they were created.
+    const firstTime = Date.now() - dto.questions.length;
+    const questions = dto.questions.map((row, position) => {
+      this.assertSkill(skill, row.type);
+      const question = this.questionRepository.create({
+        milestoneId,
+        skill,
+        type: row.type,
+        isPublished: false,
+        createdAt: new Date(firstTime + position),
+      });
+      problems.push(
+        ...this.fillQuestion(question, row).map(
+          (problem) => `Row ${position + 1}: ${problem}`,
+        ),
+      );
+      return question;
+    });
+    if (problems.length) throw new BadRequestException(problems);
+    await this.mediaService.assertUsable(questions);
+
+    await this.dataSource.transaction(async (manager) => {
+      await this.trailsService.lockTrail(manager, milestoneId, skill);
+      await manager.save(questions, { chunk: 100 });
+    });
+    return {
+      created: questions.length,
+      trail: await this.trailsService.getTrail(milestoneId, skill),
+    };
   }
 
   async update(id: string, dto: UpdatePlayLearnQuestionDto) {
@@ -237,24 +292,55 @@ export class PlayLearnQuestionsService {
     return this.toDetails(saved);
   }
 
-  /** A draft may be unfinished. A question students can get may not. */
+  private assertSkill(skill: PlayLearnSkill, type: string): void {
+    if (PLAY_LEARN_QUESTION_TYPES[type].skill !== skill) {
+      throw new BadRequestException(`${type} is not a ${skill} question type.`);
+    }
+  }
+
   private async applyForm(
     question: PlayLearnQuestion,
     dto: UpdatePlayLearnQuestionDto,
   ): Promise<void> {
-    const type = PLAY_LEARN_QUESTION_TYPES[question.type];
-    const { content, invalid, missing } = parseQuestionContent(
-      type,
+    const problems = this.fillQuestion(question, dto);
+    if (problems.length) throw new BadRequestException(problems);
+    await this.mediaService.assertUsable([question]);
+  }
+
+  private readForm(
+    typeId: string,
+    dto: Omit<UpdatePlayLearnQuestionDto, 'status'>,
+  ) {
+    const form = parseQuestionContent(
+      PLAY_LEARN_QUESTION_TYPES[typeId],
       dto.content,
     );
-    if (!dto.correctFeedback) missing.push('correctFeedback is required.');
-    if (!dto.incorrectFeedback) missing.push('incorrectFeedback is required.');
+    for (const key of ['correctFeedback', 'incorrectFeedback'] as const) {
+      if (!dto[key]) form.missing.push(`${key} is required.`);
+      if (dto[key].length > MAX_FEEDBACK_LENGTH) {
+        form.invalid.push(
+          `${key} can have at most ${MAX_FEEDBACK_LENGTH} characters.`,
+        );
+      }
+    }
+    return form;
+  }
+
+  /**
+   * Returns what stops the question from being saved. A draft may be
+   * unfinished. A question students can get may not.
+   */
+  private fillQuestion(
+    question: PlayLearnQuestion,
+    dto: UpdatePlayLearnQuestionDto,
+  ): string[] {
+    const type = PLAY_LEARN_QUESTION_TYPES[question.type];
+    const { content, invalid, missing } = this.readForm(question.type, dto);
 
     const mustBeComplete =
       dto.status === PlayLearnQuestionStatus.ACTIVE || question.isPublished;
     const problems = mustBeComplete ? [...invalid, ...missing] : invalid;
-    if (problems.length) throw new BadRequestException(problems);
-    await this.mediaService.assertUsable([{ type: question.type, content }]);
+    if (problems.length) return problems;
 
     Object.assign(question, {
       content,
@@ -264,6 +350,7 @@ export class PlayLearnQuestionsService {
       incorrectFeedback: dto.incorrectFeedback,
       status: dto.status,
     });
+    return [];
   }
 
   private async findQuestion(id: string): Promise<PlayLearnQuestion> {
