@@ -41,6 +41,13 @@ interface RecordQuizCompletionXpPayload {
   clientActivityDate?: string;
 }
 
+interface RecordPlayLearnXpPayload {
+  userId: string;
+  sessionId: string;
+  xp: number;
+  clientActivityDate?: string;
+}
+
 interface RecordDailyChestXpPayload {
   userId: string;
   rewardId: string;
@@ -148,6 +155,33 @@ export class ScoringService {
     }
 
     return this.buildRewardSummaryFromTransaction(transaction);
+  }
+
+  /** Play & Learn has a fixed XP, so a boost never applies. */
+  async recordPlayLearnXp(
+    payload: RecordPlayLearnXpPayload,
+  ): Promise<XpRewardSummary> {
+    const existingTransaction = await this.xpTransactionRepository.findOne({
+      where: {
+        source: XpTransactionSource.PLAY_LEARN,
+        sourceId: payload.sessionId,
+      },
+    });
+
+    if (existingTransaction) {
+      return this.buildRewardSummaryFromTransaction(existingTransaction);
+    }
+
+    return this.recordXpTransaction({
+      userId: payload.userId,
+      source: XpTransactionSource.PLAY_LEARN,
+      sourceId: payload.sessionId,
+      baseXp: payload.xp,
+      bonusXp: 0,
+      reason: 'Play & Learn reward',
+      applyBoost: false,
+      clientActivityDate: payload.clientActivityDate,
+    });
   }
 
   async recordDailyChestXp(

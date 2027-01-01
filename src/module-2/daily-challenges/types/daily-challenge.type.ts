@@ -57,6 +57,8 @@ export enum LearningActivityType {
   SURVIVAL_ITALIAN_COMPLETED = 'survival_italian_completed',
   IMPORTANT_VERB_REVIEWED = 'important_verb_reviewed',
   JOB_SENTENCE_REVIEWED = 'job_sentence_reviewed',
+
+  PLAY_LEARN_COMPLETED = 'play_learn_completed',
 }
 
 export interface DailyChallengeTaskDefinition {

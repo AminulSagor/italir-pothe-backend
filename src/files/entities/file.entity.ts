@@ -34,6 +34,8 @@ export enum FilePurpose {
   CV_TEMPLATE_THUMBNAIL = 'cv_template_thumbnail',
   CV_GENERATED_IMAGE = 'cv_generated_image',
   CV_REFERENCE_IMAGE = 'cv_reference_image',
+  PLAY_LEARN_AUDIO = 'play_learn_audio',
+  PLAY_LEARN_IMAGE = 'play_learn_image',
 }
 
 export enum FileVisibility {
