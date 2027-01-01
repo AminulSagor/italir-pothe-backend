@@ -267,6 +267,21 @@ export class CefrTestService {
           {
             functionDeclarations: [
               {
+                name: 'show_question',
+                description:
+                  'Show the student which numbered question comes next. Call it just before asking that question.',
+                parameters: {
+                  type: 'OBJECT',
+                  properties: {
+                    number: {
+                      type: 'INTEGER',
+                      description: 'Number of the question, from 2 to 7.',
+                    },
+                  },
+                  required: ['number'],
+                },
+              },
+              {
                 name: 'end_interview',
                 description: 'Finish the speaking part of the level test.',
                 parameters: {
