@@ -57,10 +57,14 @@ export class PlayLearnMediaService {
     }
   }
 
-  /** Links for the admin form. A file that is gone is left out. */
-  async getLinks(question: QuestionWithMedia) {
+  readFileIds(question: QuestionWithMedia): string[] {
+    return this.readFiles(question).map((item) => item.fileId);
+  }
+
+  /** Links to open the files. A file that is gone is left out. */
+  async getLinks(questions: QuestionWithMedia[]) {
     const fileIds = [
-      ...new Set(this.readFiles(question).map((item) => item.fileId)),
+      ...new Set(questions.flatMap((question) => this.readFileIds(question))),
     ];
     if (!fileIds.length) return [];
 

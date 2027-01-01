@@ -9,7 +9,13 @@ import {
 
 export type PlayLearnField =
   | { kind: 'text'; max: number; optional?: boolean }
-  | { kind: 'number'; values?: number[]; min: number; max: number; default: number }
+  | {
+      kind: 'number';
+      values?: number[];
+      min: number;
+      max: number;
+      default: number;
+    }
   | { kind: 'flag'; default: boolean }
   | { kind: 'file'; media: 'audio' | 'image'; optional?: boolean }
   /** Position in another field: a list, or the words of a sentence. */
@@ -68,11 +74,11 @@ const image: PlayLearnField = { kind: 'file', media: 'image' };
 /** What the AI must look for in an open spoken answer. */
 const aiHint = text(1500);
 
-const str = (content: PlayLearnQuestionContent, key: string) =>
+export const str = (content: PlayLearnQuestionContent, key: string) =>
   content[key] as string;
-const strings = (content: PlayLearnQuestionContent, key: string) =>
+export const strings = (content: PlayLearnQuestionContent, key: string) =>
   content[key] as string[];
-const items = (content: PlayLearnQuestionContent, key: string) =>
+export const items = (content: PlayLearnQuestionContent, key: string) =>
   content[key] as Record<string, unknown>[];
 
 const distinct = (values: string[], name: string): string[] =>

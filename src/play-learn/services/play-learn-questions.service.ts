@@ -288,7 +288,7 @@ export class PlayLearnQuestionsService {
 
   private async toDetails(question: PlayLearnQuestion) {
     const [files, trail] = await Promise.all([
-      this.mediaService.getLinks(question),
+      this.mediaService.getLinks([question]),
       this.trailsService.getTrail(question.milestoneId, question.skill),
     ]);
     return {

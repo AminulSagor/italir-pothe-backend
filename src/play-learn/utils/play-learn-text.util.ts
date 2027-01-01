@@ -22,3 +22,35 @@ export const plainText = (text: string): string =>
     .replace(/\*\*|[[\]]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+/** Empties every [blank], so the answer does not reach the student. */
+export const hideBlanks = (text: string): string => text.replace(BLANK, '[]');
+
+/** One spelling for the same letters, apostrophes and spaces. */
+export const normalizeText = (text: string): string =>
+  text
+    .normalize('NFC')
+    .replace(/[‘’`´]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** For typed answers: capital letters and punctuation do not count. */
+export const normalizeTyped = (text: string): string =>
+  normalizeText(
+    normalizeText(text)
+      .replace(/[.,;:!?…"“”«»()[\]–—]/g, ' ')
+      .toLowerCase(),
+  );
+
+/** A random order that is never the original one. */
+export const shuffle = <T>(values: T[]): T[] => {
+  if (new Set(values).size < 2) return [...values];
+  const result = [...values];
+  do {
+    for (let last = result.length - 1; last > 0; last -= 1) {
+      const other = Math.floor(Math.random() * (last + 1));
+      [result[last], result[other]] = [result[other], result[last]];
+    }
+  } while (result.every((value, position) => value === values[position]));
+  return result;
+};

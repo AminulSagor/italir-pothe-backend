@@ -12,6 +12,7 @@ export enum XpTransactionSource {
   DAILY_CHALLENGE = 'daily_challenge',
   MANUAL_ADJUSTMENT = 'manual_adjustment',
   LESSON_COMPLETION = 'lesson_completion',
+  PLAY_LEARN = 'play_learn',
 }
 
 @Entity('xp_transactions')

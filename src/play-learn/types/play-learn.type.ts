@@ -32,3 +32,32 @@ export enum PlayLearnMediaStatus {
 }
 
 export type PlayLearnQuestionContent = Record<string, unknown>;
+
+/** XP for a correct answer. There are no other Play & Learn bonuses. */
+export const PLAY_LEARN_XP_PER_CORRECT = 25;
+
+export enum PlayLearnSessionStatus {
+  IN_PROGRESS = 'in_progress',
+  COMPLETED = 'completed',
+}
+
+export enum PlayLearnMilestoneState {
+  LOCKED = 'locked',
+  OPEN = 'open',
+  SKIPPED = 'skipped',
+  COMPLETED = 'completed',
+}
+
+export enum PlayLearnSkillState {
+  LOCKED = 'locked',
+  OPEN = 'open',
+  PASSED = 'passed',
+}
+
+/** Each question type uses one or two of these. -1 means not answered. */
+export interface PlayLearnAnswerValue {
+  index?: number;
+  indexes?: number[];
+  text?: string;
+  texts?: string[];
+}
