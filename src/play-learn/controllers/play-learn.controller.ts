@@ -9,18 +9,26 @@ import {
   Query,
   Req,
   UnauthorizedException,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 
+import { AiConsentGuard } from '../../ai-consent/ai-consent.guard';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface';
 import {
   PlayLearnActivityDateDto,
   SubmitPlayLearnAnswerDto,
+  SubmitPlayLearnOpenAnswerDto,
 } from '../dto/play-learn-student.dto';
 import { PlayLearnProgressService } from '../services/play-learn-progress.service';
 import { PlayLearnSessionsService } from '../services/play-learn-sessions.service';
 import { PlayLearnSkill } from '../types/play-learn.type';
+
+/** A few minutes of speech from the app. */
+const MAX_RECORDING_BYTES = 6 * 1024 * 1024;
 
 /** Play & Learn for students. Free for everyone who is signed in. */
 @Controller('play-learn')
@@ -76,6 +84,26 @@ export class PlayLearnController {
       this.requireUserId(request),
       sessionId,
       dto,
+    );
+  }
+
+  /** Spoken answers and free written ones. They go to an AI service. */
+  @Post('sessions/:sessionId/open-answers')
+  @UseGuards(AiConsentGuard)
+  @UseInterceptors(
+    FileInterceptor('audio', { limits: { fileSize: MAX_RECORDING_BYTES } }),
+  )
+  async submitOpenAnswer(
+    @Req() request: AuthenticatedRequest,
+    @Param('sessionId', ParseUUIDPipe) sessionId: string,
+    @Body() dto: SubmitPlayLearnOpenAnswerDto,
+    @UploadedFile() audio?: { buffer: Buffer },
+  ) {
+    return this.sessionsService.answerOpen(
+      this.requireUserId(request),
+      sessionId,
+      dto,
+      audio?.buffer,
     );
   }
 

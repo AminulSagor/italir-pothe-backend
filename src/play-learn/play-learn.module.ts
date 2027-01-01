@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { AiConsentModule } from '../ai-consent/ai-consent.module';
+import { GeminiLiveService } from '../ai-tutor/gemini-live.service';
 import { File } from '../files/entities/file.entity';
 import { MediaAsset } from '../files/entities/media-asset.entity';
 import { FilesModule } from '../files/files.module';
@@ -18,6 +20,7 @@ import { PlayLearnSkillTrail } from './entities/play-learn-skill-trail.entity';
 import { PlayLearnSkip } from './entities/play-learn-skip.entity';
 import { PlayLearnMapService } from './services/play-learn-map.service';
 import { PlayLearnMediaService } from './services/play-learn-media.service';
+import { PlayLearnOpenAnswersService } from './services/play-learn-open-answers.service';
 import { PlayLearnProgressService } from './services/play-learn-progress.service';
 import { PlayLearnQuestionsService } from './services/play-learn-questions.service';
 import { PlayLearnSessionsService } from './services/play-learn-sessions.service';
@@ -25,6 +28,7 @@ import { PlayLearnTrailsService } from './services/play-learn-trails.service';
 
 @Module({
   imports: [
+    AiConsentModule,
     DailyChallengesModule,
     FilesModule,
     LeaderboardModule,
@@ -43,8 +47,10 @@ import { PlayLearnTrailsService } from './services/play-learn-trails.service';
   ],
   controllers: [AdminPlayLearnController, PlayLearnController],
   providers: [
+    GeminiLiveService,
     PlayLearnMapService,
     PlayLearnMediaService,
+    PlayLearnOpenAnswersService,
     PlayLearnProgressService,
     PlayLearnQuestionsService,
     PlayLearnSessionsService,

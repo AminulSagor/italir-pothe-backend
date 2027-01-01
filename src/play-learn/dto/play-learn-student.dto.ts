@@ -19,6 +19,17 @@ export class PlayLearnActivityDateDto {
   clientActivityDate?: string;
 }
 
+/** A spoken answer comes as a recording beside it, without the text. */
+export class SubmitPlayLearnOpenAnswerDto {
+  @IsUUID()
+  questionId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  text?: string;
+}
+
 /** Which parts are needed depends on the question type. */
 export class SubmitPlayLearnAnswerDto implements PlayLearnAnswerValue {
   @IsUUID()

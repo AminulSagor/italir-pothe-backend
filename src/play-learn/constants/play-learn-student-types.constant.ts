@@ -1,5 +1,6 @@
 import type {
   PlayLearnAnswerValue,
+  PlayLearnOpenCheck,
   PlayLearnQuestionContent,
 } from '../types/play-learn.type';
 import {
@@ -17,11 +18,13 @@ export interface PlayLearnStudentType {
   view: (content: PlayLearnQuestionContent) => Record<string, unknown>;
   /**
    * The right answer, sent after the student has answered. Its keys are the
-   * ones the app must send. Missing for answers that only the AI can judge.
+   * ones the app must send. Missing for spoken and free written answers.
    */
   solution?: (content: PlayLearnQuestionContent) => PlayLearnAnswerValue;
   /** Only for a typed answer. */
   acceptsText?: (content: PlayLearnQuestionContent, text: string) => boolean;
+  /** How an answer without a solution is checked. */
+  check?: (content: PlayLearnQuestionContent) => PlayLearnOpenCheck;
 }
 
 const pick = (content: Record<string, unknown>, ...keys: string[]) =>
@@ -73,9 +76,24 @@ const wordOrder = (...keys: string[]): PlayLearnStudentType => ({
   solution: (content) => ({ texts: splitWords(str(content, 'sentence')) }),
 });
 
-/** Judged by the AI. */
-const open = (...keys: string[]): PlayLearnStudentType => ({
+/** Lowest match for Shadowing. The admin sets the one for Roleplay. */
+const SHADOWING_MINIMUM_MATCH = 70;
+
+/** Spoken, and judged by the AI with the hint of the admin. */
+const spoken = (
+  keys: string[],
+  readGoals: (content: PlayLearnQuestionContent) => string[] = () => [],
+): PlayLearnStudentType => ({
   view: (content) => pick(content, ...keys),
+  check: (content) => ({
+    kind: 'judge',
+    task: pick(
+      content,
+      ...keys.filter((key) => !/FileId$|^mic|^avatar$/.test(key)),
+    ),
+    guide: str(content, 'aiHint'),
+    goals: readGoals(content),
+  }),
 });
 
 const correctIndexes = (content: PlayLearnQuestionContent, key: string) =>
@@ -163,16 +181,29 @@ export const PLAY_LEARN_STUDENT_TYPES: Record<string, PlayLearnStudentType> = {
   },
 
   // Writing
-  'quick-reply': open(
-    'sender',
-    'avatar',
-    'headline',
-    'message',
-    'question',
-    'phrases',
-    'minWords',
-    'maxWords',
-  ),
+  'quick-reply': {
+    view: (content) =>
+      pick(
+        content,
+        'sender',
+        'avatar',
+        'headline',
+        'message',
+        'question',
+        'phrases',
+        'minWords',
+        'maxWords',
+      ),
+    check: (content) => ({
+      kind: 'judge',
+      task: pick(content, 'sender', 'headline', 'message', 'question'),
+      guide:
+        'The text is a fitting reply to the message, and it says everything that "question" asks for.',
+      goals: [],
+      minWords: content.minWords as number,
+      maxWords: content.maxWords as number,
+    }),
+  },
   dictation: wordOrder('audioFileId', 'headline', 'narrator', 'gloss'),
   'error-spotting': {
     view: (content) => ({
@@ -203,44 +234,77 @@ export const PLAY_LEARN_STUDENT_TYPES: Record<string, PlayLearnStudentType> = {
       strings(content, 'accepted').some((answer) => sameTyped(text, answer)),
   },
   'fill-blank': blanks('passage', 'headline', 'meaning'),
-  'free-recall': open('maxWords', 'starter', 'headline', 'prompt', 'criteria'),
+  'free-recall': {
+    view: (content) =>
+      pick(content, 'maxWords', 'starter', 'headline', 'prompt', 'criteria'),
+    check: (content) => ({
+      kind: 'judge',
+      task: pick(content, 'headline', 'prompt'),
+      guide: `The text does what "prompt" asks and covers every goal. One good answer, other wordings are fine: ${JSON.stringify(content.sampleAnswer)}`,
+      goals: strings(content, 'criteria'),
+      needsAllGoals: true,
+      maxWords: content.maxWords as number,
+    }),
+  },
 
   // Speaking
-  roleplay: open('headline', 'scenario', 'cue', 'audioFileId', 'micHint'),
-  shadowing: open(
-    'audioFileId',
-    'defaultSpeed',
-    'showSpeedToggle',
-    'instruction',
-    'phrase',
-    'translation',
-  ),
-  storytelling: open(
-    'imageFileId',
-    'altText',
-    'headline',
-    'instruction',
-    'cues',
+  roleplay: {
+    view: (content) =>
+      pick(content, 'headline', 'scenario', 'cue', 'audioFileId', 'micHint'),
+    check: (content) => ({
+      kind: 'match',
+      target: str(content, 'reference'),
+      minimum: content.minimumMatch as number,
+      required: strings(content, 'keyExpressions'),
+    }),
+  },
+  shadowing: {
+    view: (content) =>
+      pick(
+        content,
+        'audioFileId',
+        'defaultSpeed',
+        'showSpeedToggle',
+        'instruction',
+        'phrase',
+        'translation',
+      ),
+    check: (content) => ({
+      kind: 'match',
+      target: str(content, 'phrase'),
+      minimum: SHADOWING_MINIMUM_MATCH,
+      required: [],
+    }),
+  },
+  storytelling: spoken(
+    ['imageFileId', 'altText', 'headline', 'instruction', 'cues'],
+    (content) => strings(content, 'cues'),
   ),
   'sentence-building': {
+    ...spoken(['words', 'headline'], (content) =>
+      items(content, 'words').map((word) => word.italian as string),
+    ),
     view: (content) => ({
       ...pick(content, 'words', 'headline'),
       example: content.showExample ? content.example : '',
     }),
   },
-  'fluency-run': open('topic', 'checkpoints', 'micLabel', 'micHint', 'helper'),
-  'low-pressure-roleplay': open(
+  'fluency-run': spoken(
+    ['topic', 'checkpoints', 'micLabel', 'micHint', 'helper'],
+    (content) => strings(content, 'checkpoints'),
+  ),
+  'low-pressure-roleplay': spoken([
     'partner',
     'avatar',
     'audioFileId',
     'line',
     'cue',
-  ),
-  'situational-qa': open(
+  ]),
+  'situational-qa': spoken([
     'speaker',
     'question',
     'translation',
     'ideas',
     'micHint',
-  ),
+  ]),
 };

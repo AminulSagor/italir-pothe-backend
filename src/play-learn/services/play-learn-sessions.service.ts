@@ -3,7 +3,6 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import { DataSource, EntityManager, In, QueryFailedError } from 'typeorm';
 
@@ -15,13 +14,17 @@ import { ScoringService } from '../../module-2/scoring/services/scoring.service'
 import { StreakService } from '../../module-2/scoring/services/streak.service';
 import { PLAY_LEARN_QUESTION_TYPES } from '../constants/play-learn-question-types.constant';
 import { PLAY_LEARN_STUDENT_TYPES } from '../constants/play-learn-student-types.constant';
-import { SubmitPlayLearnAnswerDto } from '../dto/play-learn-student.dto';
+import {
+  SubmitPlayLearnAnswerDto,
+  SubmitPlayLearnOpenAnswerDto,
+} from '../dto/play-learn-student.dto';
 import { PlayLearnAnswer } from '../entities/play-learn-answer.entity';
 import { PlayLearnQuestion } from '../entities/play-learn-question.entity';
 import { PlayLearnSession } from '../entities/play-learn-session.entity';
 import { PlayLearnSkillTrail } from '../entities/play-learn-skill-trail.entity';
 import {
   PLAY_LEARN_XP_PER_CORRECT,
+  type PlayLearnReview,
   PlayLearnSessionStatus,
   PlayLearnSkill,
 } from '../types/play-learn.type';
@@ -30,6 +33,7 @@ import {
   readMissingParts,
 } from '../utils/play-learn-answer.util';
 import { PlayLearnMediaService } from './play-learn-media.service';
+import { PlayLearnOpenAnswersService } from './play-learn-open-answers.service';
 import { PlayLearnProgressService } from './play-learn-progress.service';
 
 const UNIQUE_VIOLATION = '23505';
@@ -46,6 +50,7 @@ export class PlayLearnSessionsService {
     private readonly dataSource: DataSource,
     private readonly progressService: PlayLearnProgressService,
     private readonly mediaService: PlayLearnMediaService,
+    private readonly openAnswersService: PlayLearnOpenAnswersService,
     private readonly scoringService: ScoringService,
     private readonly streakService: StreakService,
     private readonly leaderboardXpService: LeaderboardXpService,
@@ -104,62 +109,67 @@ export class PlayLearnSessionsService {
     sessionId: string,
     dto: SubmitPlayLearnAnswerDto,
   ) {
-    return this.dataSource.transaction(async (manager) => {
-      const session = await manager.findOne(PlayLearnSession, {
-        where: { id: sessionId, userId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!session) throw new NotFoundException('Session not found.');
+    const { question, saved } = await this.findAsked(
+      userId,
+      sessionId,
+      dto.questionId,
+    );
+    if (saved) return this.describe(question, saved.isCorrect);
 
-      const question = session.questionIds.includes(dto.questionId)
-        ? await manager.findOne(PlayLearnQuestion, {
-            where: { id: dto.questionId },
-            withDeleted: true,
-          })
-        : null;
-      if (!question) {
-        throw new BadRequestException('This question is not in the session.');
-      }
-
-      const type = PLAY_LEARN_STUDENT_TYPES[question.type];
-      const solution = type.solution?.(question.content) ?? null;
-      const describe = (isCorrect: boolean) => ({
-        questionId: question.id,
-        isCorrect,
-        xp: isCorrect ? PLAY_LEARN_XP_PER_CORRECT : 0,
-        feedback: isCorrect
-          ? question.correctFeedback
-          : question.incorrectFeedback,
-        solution,
-      });
-
-      const saved = await manager.findOneBy(PlayLearnAnswer, {
+    const type = PLAY_LEARN_STUDENT_TYPES[question.type];
+    const solution = type.solution?.(question.content);
+    if (!solution) {
+      throw new BadRequestException('Send this answer as an open answer.');
+    }
+    const missing = readMissingParts(solution, dto);
+    if (missing.length) {
+      throw new BadRequestException(`Send ${missing.join(' and ')}.`);
+    }
+    return this.describe(
+      question,
+      await this.saveOnce(
+        userId,
         sessionId,
-        questionId: question.id,
-      });
-      if (saved) return describe(saved.isCorrect);
-      if (session.status !== PlayLearnSessionStatus.IN_PROGRESS) {
-        throw new ConflictException('This session is already finished.');
-      }
-      if (!solution) {
-        // Not stored, so the student is never marked wrong for this.
-        throw new ServiceUnavailableException(
-          'This question cannot be checked right now.',
-        );
-      }
+        question.id,
+        isCorrectAnswer(type, question.content, solution, dto),
+      ),
+    );
+  }
 
-      const missing = readMissingParts(solution, dto);
-      if (missing.length) {
-        throw new BadRequestException(`Send ${missing.join(' and ')}.`);
-      }
-      const isCorrect = isCorrectAnswer(type, question.content, solution, dto);
-      await manager.insert(PlayLearnAnswer, {
-        sessionId,
-        questionId: question.id,
-        isCorrect,
-      });
-      return describe(isCorrect);
+  /**
+   * The same for a spoken or free written answer. When it cannot be checked
+   * nothing is saved, so the student is never marked wrong for that.
+   */
+  async answerOpen(
+    userId: string,
+    sessionId: string,
+    dto: SubmitPlayLearnOpenAnswerDto,
+    recording?: Buffer,
+  ) {
+    const { question, saved } = await this.findAsked(
+      userId,
+      sessionId,
+      dto.questionId,
+    );
+    if (saved) return this.describe(question, saved.isCorrect);
+
+    // Takes seconds, so nothing is locked in the meantime.
+    const checked = await this.openAnswersService.check(question, {
+      text: dto.text,
+      recording,
     });
+    const isCorrect = await this.saveOnce(
+      userId,
+      sessionId,
+      question.id,
+      checked.isCorrect,
+    );
+    return this.describe(
+      question,
+      isCorrect,
+      // The same answer sent twice can be judged differently.
+      isCorrect === checked.isCorrect ? checked.review : null,
+    );
   }
 
   /** Gives the XP and the result. Safe to call again. */
@@ -224,6 +234,84 @@ export class PlayLearnSessionsService {
           xp: isCorrect ? PLAY_LEARN_XP_PER_CORRECT : 0,
         };
       }),
+    };
+  }
+
+  private async findAsked(
+    userId: string,
+    sessionId: string,
+    questionId: string,
+  ) {
+    const manager = this.dataSource.manager;
+    const session = await manager.findOneBy(PlayLearnSession, {
+      id: sessionId,
+      userId,
+    });
+    if (!session) throw new NotFoundException('Session not found.');
+
+    const question = session.questionIds.includes(questionId)
+      ? await manager.findOne(PlayLearnQuestion, {
+          where: { id: questionId },
+          withDeleted: true,
+        })
+      : null;
+    if (!question) {
+      throw new BadRequestException('This question is not in the session.');
+    }
+    const saved = await manager.findOneBy(PlayLearnAnswer, {
+      sessionId,
+      questionId,
+    });
+    return { question, saved };
+  }
+
+  /** Returns the first result when the question is already answered. */
+  private async saveOnce(
+    userId: string,
+    sessionId: string,
+    questionId: string,
+    isCorrect: boolean,
+  ): Promise<boolean> {
+    return this.dataSource.transaction(async (manager) => {
+      const session = await manager.findOne(PlayLearnSession, {
+        where: { id: sessionId, userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!session) throw new NotFoundException('Session not found.');
+
+      const saved = await manager.findOneBy(PlayLearnAnswer, {
+        sessionId,
+        questionId,
+      });
+      if (saved) return saved.isCorrect;
+      if (session.status !== PlayLearnSessionStatus.IN_PROGRESS) {
+        throw new ConflictException('This session is already finished.');
+      }
+      await manager.insert(PlayLearnAnswer, {
+        sessionId,
+        questionId,
+        isCorrect,
+      });
+      return isCorrect;
+    });
+  }
+
+  private describe(
+    question: PlayLearnQuestion,
+    isCorrect: boolean,
+    review: PlayLearnReview | null = null,
+  ) {
+    const type = PLAY_LEARN_STUDENT_TYPES[question.type];
+    return {
+      questionId: question.id,
+      isCorrect,
+      xp: isCorrect ? PLAY_LEARN_XP_PER_CORRECT : 0,
+      feedback: isCorrect
+        ? question.correctFeedback
+        : question.incorrectFeedback,
+      solution: type.solution?.(question.content) ?? null,
+      /** Only for a spoken or free written answer. */
+      review,
     };
   }
 

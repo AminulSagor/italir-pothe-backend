@@ -54,6 +54,51 @@ export enum PlayLearnSkillState {
   PASSED = 'passed',
 }
 
+/** Compared word by word with a fixed Italian text, without the AI. */
+export interface PlayLearnMatchCheck {
+  kind: 'match';
+  target: string;
+  /** Lowest match in percent that is correct. */
+  minimum: number;
+  /** Must all be in the answer. */
+  required: string[];
+}
+
+/** Judged by the AI. */
+export interface PlayLearnJudgeCheck {
+  kind: 'judge';
+  /** What the student saw. */
+  task: Record<string, unknown>;
+  /** When an answer is correct. It never goes to the student. */
+  guide: string;
+  /** Points of the task that get their own tick. */
+  goals: string[];
+  /** Without every goal the answer is wrong. */
+  needsAllGoals?: boolean;
+  minWords?: number;
+  maxWords?: number;
+}
+
+export type PlayLearnOpenCheck = PlayLearnMatchCheck | PlayLearnJudgeCheck;
+
+/** A piece of the answer. "added" is missing from it. */
+export interface PlayLearnReviewPart {
+  state: 'same' | 'removed' | 'added';
+  text: string;
+}
+
+/** What the student sees about a spoken or written answer. */
+export interface PlayLearnReview {
+  /** What the student said or wrote. */
+  text: string;
+  /** Empty when nothing has to change. */
+  parts: PlayLearnReviewPart[];
+  /** From 0 to 100. */
+  match: number;
+  goals: boolean[];
+  note: string;
+}
+
 /** Each question type uses one or two of these. -1 means not answered. */
 export interface PlayLearnAnswerValue {
   index?: number;

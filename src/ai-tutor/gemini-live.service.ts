@@ -203,15 +203,40 @@ export class GeminiLiveService {
     }
   }
 
-  /** Runs one text prompt on the level-test model and returns its JSON. */
+  /**
+   * Runs one prompt on the level-test model and returns its JSON. A sound goes
+   * with the prompt and is not kept.
+   */
   async generateJson(
     prompt: string,
-    options: { operation: string; temperature: number; timeoutMs: number },
+    options: {
+      operation: string;
+      temperature: number;
+      timeoutMs: number;
+      audio?: { data: Buffer; mimeType: string };
+    },
   ): Promise<Record<string, unknown>> {
     const response = await this.requestJson(
       `${GEMINI_API_BASE}/models/${encodeURIComponent(this.levelTestModel)}:generateContent`,
       {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: prompt },
+              ...(options.audio
+                ? [
+                    {
+                      inlineData: {
+                        mimeType: options.audio.mimeType,
+                        data: options.audio.data.toString('base64'),
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
         generationConfig: {
           temperature: options.temperature,
           responseMimeType: 'application/json',
