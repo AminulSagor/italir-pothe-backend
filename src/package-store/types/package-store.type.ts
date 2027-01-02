@@ -6,6 +6,7 @@ export enum StorePackageType {
   CV_CREDIT = 'cv_credit',
   AD_FREE = 'ad_free',
   CEFR_CREDIT = 'cefr_credit',
+  CILS_CREDIT = 'cils_credit',
 }
 
 export enum CvGenerationChargeSource {
@@ -99,6 +100,7 @@ export enum PurchaseHistoryCategory {
   CV_CREDIT = 'cv_credit',
   AD_FREE = 'ad_free',
   CEFR_CREDIT = 'cefr_credit',
+  CILS_CREDIT = 'cils_credit',
 }
 
 export enum PurchaseHistorySortBy {

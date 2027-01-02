@@ -101,6 +101,13 @@ export class StoreOrderPackageSnapshot {
   })
   cefrCreditCount: number | null;
 
+  /** CILS exam credits. */
+  @Column({
+    type: 'integer',
+    nullable: true,
+  })
+  cilsCreditCount: number | null;
+
   @Column({
     type: 'enum',
     enum: StreakProtectionMode,

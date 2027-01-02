@@ -76,6 +76,12 @@ import {
   type StoreQuote,
 } from '../types/package-store.type';
 import { StoreWalletService } from './store-wallet.service';
+import {
+  EXAM_CREDIT_TYPES,
+  EXAM_CREDITS,
+  isExamCreditType,
+} from 'src/exam-credits/constants/exam-credits.constant';
+import type { ExamCreditPackageType } from 'src/exam-credits/types/exam-credits.type';
 import { CourseProviderProduct } from 'src/module-2/course-commerce/entities/course-provider-product.entity';
 import { CourseOrderProviderTransaction } from 'src/module-2/course-commerce/entities/course-order-provider-transaction.entity';
 import { GooglePlayBillingService } from 'src/billing/google-play/google-play-billing.service';
@@ -479,7 +485,7 @@ export class PackageStoreService {
   // =========================================================
 
   async createPackage(dto: CreateStorePackageDto) {
-    this.assertNotCefrPackage(dto.packageType);
+    this.assertNotExamCreditPackage(dto.packageType);
     this.validateAdFreePackageCreation(dto);
     const normalized = this.normalizePackageValues(dto.packageType, {
       priceEur: dto.priceEur,
@@ -635,9 +641,9 @@ export class PackageStoreService {
         packageType: query.packageType,
       });
     } else {
-      // CEFR credits have their own screens.
-      queryBuilder.andWhere('storePackage.packageType != :cefrType', {
-        cefrType: StorePackageType.CEFR_CREDIT,
+      // Exam credits have their own screens.
+      queryBuilder.andWhere('storePackage.packageType NOT IN (:...examTypes)', {
+        examTypes: EXAM_CREDIT_TYPES,
       });
     }
 
@@ -687,7 +693,7 @@ export class PackageStoreService {
 
   async updatePackage(packageId: string, dto: UpdateStorePackageDto) {
     const current = await this.getPackageById(packageId);
-    this.assertNotCefrPackage(current.packageType);
+    this.assertNotExamCreditPackage(current.packageType);
 
     if (current.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
@@ -788,7 +794,7 @@ export class PackageStoreService {
     dto: CreateStoreProviderProductDto,
   ) {
     const storePackage = await this.getPackageById(packageId);
-    this.assertNotCefrPackage(storePackage.packageType);
+    this.assertNotExamCreditPackage(storePackage.packageType);
 
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
@@ -881,7 +887,7 @@ export class PackageStoreService {
     dto: UpdateStoreProviderProductDto,
   ) {
     const storePackage = await this.getPackageById(packageId);
-    this.assertNotCefrPackage(storePackage.packageType);
+    this.assertNotExamCreditPackage(storePackage.packageType);
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
         'Ad-Free store mappings are immutable after package creation.',
@@ -1004,7 +1010,7 @@ export class PackageStoreService {
 
   async deleteProviderProduct(packageId: string, providerProductId: string) {
     const storePackage = await this.getPackageById(packageId);
-    this.assertNotCefrPackage(storePackage.packageType);
+    this.assertNotExamCreditPackage(storePackage.packageType);
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       throw new BadRequestException(
         'Ad-Free store mappings are removed only with their package.',
@@ -1041,7 +1047,7 @@ export class PackageStoreService {
 
   async archivePackage(packageId: string) {
     const storePackage = await this.getPackageById(packageId);
-    this.assertNotCefrPackage(storePackage.packageType);
+    this.assertNotExamCreditPackage(storePackage.packageType);
 
     if (storePackage.packageType === StorePackageType.AD_FREE) {
       await this.dataSource.transaction(async (manager) => {
@@ -1102,7 +1108,7 @@ export class PackageStoreService {
 
   async restorePackage(packageId: string) {
     const storePackage = await this.getPackageById(packageId);
-    this.assertNotCefrPackage(storePackage.packageType);
+    this.assertNotExamCreditPackage(storePackage.packageType);
 
     storePackage.status = StorePackageStatus.PUBLISHED;
 
@@ -1318,9 +1324,9 @@ export class PackageStoreService {
         packageType: query.packageType,
       });
     } else {
-      // CEFR credits have their own screens.
-      queryBuilder.andWhere('storePackage.packageType != :cefrType', {
-        cefrType: StorePackageType.CEFR_CREDIT,
+      // Exam credits have their own screens.
+      queryBuilder.andWhere('storePackage.packageType NOT IN (:...examTypes)', {
+        examTypes: EXAM_CREDIT_TYPES,
       });
     }
 
@@ -1736,6 +1742,7 @@ export class PackageStoreService {
           freezeCount: storePackage.entitlement.freezeCount,
           cvCreditCount: storePackage.entitlement.cvCreditCount,
           cefrCreditCount: storePackage.entitlement.cefrCreditCount,
+          cilsCreditCount: storePackage.entitlement.cilsCreditCount,
           streakProtectionMode: storePackage.entitlement.streakProtectionMode,
           protectionDurationDays:
             storePackage.entitlement.protectionDurationDays,
@@ -3363,7 +3370,7 @@ export class PackageStoreService {
           error,
           preserveProviderCompleted: false,
         });
-        await this.walletService.releaseCefrRefundHold(params.orderId);
+        await this.walletService.releaseExamRefundHold(params.orderId);
 
         throw error;
       }
@@ -3418,8 +3425,12 @@ export class PackageStoreService {
         throw new BadRequestException('Only completed orders can be refunded.');
       }
 
-      if (order.snapshot.packageType === StorePackageType.CEFR_CREDIT) {
-        await this.walletService.holdCefrCreditsForRefund(order.id, manager);
+      if (isExamCreditType(order.snapshot.packageType)) {
+        await this.walletService.holdExamCreditsForRefund(
+          order.id,
+          order.snapshot.packageType,
+          manager,
+        );
       }
 
       await this.walletService.reverseOrder(order, manager);
@@ -3644,11 +3655,11 @@ export class PackageStoreService {
 
       const refundedUnits = unitsBefore - remaining;
 
-      const isCefr =
-        order.snapshot.packageType === StorePackageType.CEFR_CREDIT;
-      const reversedCount = isCefr
-        ? await this.walletService.reverseCefrUnits(
+      const { packageType } = order.snapshot;
+      const reversedCount = isExamCreditType(packageType)
+        ? await this.walletService.reverseExamCreditUnits(
             order,
+            packageType,
             refundedUnits,
             manager,
           )
@@ -3672,9 +3683,9 @@ export class PackageStoreService {
           providerOrderId: params.providerOrderId,
           refundedUnits,
           remainingUnits: remaining,
-          ...(isCefr
-            ? { reversedCefrCredits: reversedCount }
-            : { reversedFreezeCount: reversedCount }),
+          [isExamCreditType(packageType)
+            ? EXAM_CREDITS[packageType].reversedCountKey
+            : 'reversedFreezeCount']: reversedCount,
         },
       );
     });
@@ -3770,10 +3781,14 @@ export class PackageStoreService {
       }
 
       if (
-        order.snapshot.packageType === StorePackageType.CEFR_CREDIT &&
+        isExamCreditType(order.snapshot.packageType) &&
         (!operation || operation.status === ProviderRefundStatus.FAILED)
       ) {
-        await this.walletService.holdCefrCreditsForRefund(order.id, manager);
+        await this.walletService.holdExamCreditsForRefund(
+          order.id,
+          order.snapshot.packageType,
+          manager,
+        );
       }
 
       if (!operation) {
@@ -4183,9 +4198,9 @@ export class PackageStoreService {
     });
   }
 
-  /** Streak Freezes are counted, so several can be bought in one checkout. */
+  /** Streak Freezes and exam credits can be bought several at once. */
   private supportsMultipleQuantity(order: StoreOrder): boolean {
-    if (order.snapshot.packageType === StorePackageType.CEFR_CREDIT) {
+    if (isExamCreditType(order.snapshot.packageType)) {
       return true;
     }
 
@@ -4205,9 +4220,11 @@ export class PackageStoreService {
   ): Promise<void> {
     order.snapshot.quantity = quantity;
 
-    if (order.snapshot.packageType === StorePackageType.CEFR_CREDIT) {
-      order.snapshot.cefrCreditCount =
-        (order.snapshot.cefrCreditCount ?? 0) * quantity;
+    const { packageType } = order.snapshot;
+    if (isExamCreditType(packageType)) {
+      const { countColumn } = EXAM_CREDITS[packageType];
+      order.snapshot[countColumn] =
+        (order.snapshot[countColumn] ?? 0) * quantity;
     } else {
       order.snapshot.freezeCount = (order.snapshot.freezeCount ?? 0) * quantity;
     }
@@ -4398,6 +4415,7 @@ export class PackageStoreService {
           freezeCount: order.snapshot.freezeCount ?? 0,
           cvCreditCount: order.snapshot.cvCreditCount ?? 0,
           cefrCreditCount: order.snapshot.cefrCreditCount ?? 0,
+          cilsCreditCount: order.snapshot.cilsCreditCount ?? 0,
           streakProtectionMode: order.snapshot.streakProtectionMode,
         },
       );
@@ -4634,11 +4652,11 @@ export class PackageStoreService {
     }
   }
 
-  /** The Subscription Hub owns CEFR packages and keeps prices in step. */
-  private assertNotCefrPackage(packageType: StorePackageType): void {
-    if (packageType === StorePackageType.CEFR_CREDIT) {
+  /** The Subscription Hub owns these packages and keeps prices in step. */
+  private assertNotExamCreditPackage(packageType: StorePackageType): void {
+    if (isExamCreditType(packageType)) {
       throw new BadRequestException(
-        'CEFR credit packages are managed from the Subscription Hub.',
+        `${EXAM_CREDITS[packageType].label} credit packages are managed from the Subscription Hub.`,
       );
     }
   }
@@ -4647,8 +4665,9 @@ export class PackageStoreService {
    * Locks a store product ID and returns its current package mapping. Throws
    * when a course or another kind of package already sells this product.
    */
-  async claimCefrProviderProduct(
+  async claimExamCreditProduct(
     manager: EntityManager,
+    packageType: ExamCreditPackageType,
     provider: StorePaymentProvider,
     productId: string,
   ): Promise<StorePackageProviderProduct | null> {
@@ -4661,10 +4680,7 @@ export class PackageStoreService {
         relations: { package: true },
       });
 
-    if (
-      existing &&
-      existing.package?.packageType !== StorePackageType.CEFR_CREDIT
-    ) {
+    if (existing && existing.package?.packageType !== packageType) {
       throw new ConflictException(
         `The store product ID ${productId} is already used by another package.`,
       );
@@ -5415,6 +5431,8 @@ export class PackageStoreService {
 
           cefrCredits: order.snapshot.cefrCreditCount ?? 0,
 
+          cilsCredits: order.snapshot.cilsCreditCount ?? 0,
+
           streakProtectionMode: order.snapshot.streakProtectionMode,
 
           protectionDurationDays: order.snapshot.protectionDurationDays,
@@ -5793,6 +5811,10 @@ export class PackageStoreService {
 
     if (packageType === StorePackageType.CEFR_CREDIT) {
       return PurchaseHistoryCategory.CEFR_CREDIT;
+    }
+
+    if (packageType === StorePackageType.CILS_CREDIT) {
+      return PurchaseHistoryCategory.CILS_CREDIT;
     }
 
     return PurchaseHistoryCategory.CV_CREDIT;

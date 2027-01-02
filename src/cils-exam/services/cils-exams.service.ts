@@ -25,7 +25,10 @@ import {
   CILS_RESPONSE_TYPES,
 } from '../utils/cils-response.util';
 import { scoreWithoutAi } from '../utils/cils-score.util';
-import { isWaitingForRecording } from '../utils/cils-speaking.util';
+import {
+  isMissedByExaminer,
+  isWaitingForRecording,
+} from '../utils/cils-speaking.util';
 import { CILS_STUDENT_CONTENT } from '../utils/cils-student-content.util';
 import {
   type CilsTimeline,
@@ -34,6 +37,7 @@ import {
   SKIPPABLE_BREAKS,
   startModule,
 } from '../utils/cils-timeline.util';
+import { CilsAccessService } from './cils-access.service';
 import { CilsExamPaperService } from './cils-exam-paper.service';
 import { CilsMediaService } from './cils-media.service';
 import { CilsSettingsService } from './cils-settings.service';
@@ -66,6 +70,7 @@ export class CilsExamsService {
     private readonly dataSource: DataSource,
     @InjectRepository(CilsExam)
     private readonly examRepository: Repository<CilsExam>,
+    private readonly accessService: CilsAccessService,
     private readonly paperService: CilsExamPaperService,
     private readonly mediaService: CilsMediaService,
     private readonly settingsService: CilsSettingsService,
@@ -90,7 +95,9 @@ export class CilsExamsService {
       if (open?.status === CilsExamStatus.IN_PROGRESS) {
         await this.catchUp(open, new Date(), manager);
         if (open.status === CilsExamStatus.IN_PROGRESS) return open;
-      } else if (open) {
+      }
+      await this.accessService.assertCanStart(userId, manager);
+      if (open?.status === CilsExamStatus.PREPARED) {
         if (await this.paperService.isUpToDate(open, manager)) return open;
         await manager.getRepository(CilsExam).delete(open.id);
       }
@@ -99,10 +106,11 @@ export class CilsExamsService {
     return this.toState(exam);
   }
 
-  /** Starts the clock with the listening module. */
+  /** Uses one free exam or credit and starts the listening module. */
   async begin(userId: string, examId: string) {
     return this.change(userId, examId, async (exam, now, manager) => {
       if (exam.status !== CilsExamStatus.PREPARED) return;
+      await this.accessService.charge(exam, manager);
       Object.assign(
         exam,
         startModule(CILS_SKILL_ORDER[0], now, exam.speakingSeconds),
@@ -192,6 +200,32 @@ export class CilsExamsService {
       part.voiceSessions += 1;
       await manager.getRepository(CilsExamPart).save(part);
       return { part, endsAt: exam.endsAt };
+    });
+  }
+
+  /** The AI examiner could not be opened, so this talk does not count. */
+  async cancelTalk(
+    userId: string,
+    examId: string,
+    partId: string,
+  ): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+      const exam = await this.lockExam(userId, examId, manager);
+      const parts = manager.getRepository(CilsExamPart);
+      await parts.decrement({ id: partId }, 'voiceSessions', 1);
+      await parts.update(partId, { examinerFailed: true });
+      await this.catchUp(exam, now, manager);
+      // The exam may have ended while the examiner was being opened.
+      if (isOver(exam)) {
+        await this.giveBackMissedTalk(
+          exam,
+          await parts.findBy({ examId }),
+          now,
+          manager,
+        );
+        await manager.getRepository(CilsExam).save(exam);
+      }
     });
   }
 
@@ -306,6 +340,7 @@ export class CilsExamsService {
       exam.status = CilsExamStatus.GRADING;
       exam.finishedAt = now;
       const parts = await this.markWithoutAi(exam.id, now, manager);
+      await this.giveBackMissedTalk(exam, parts, now, manager);
       exam.gradeAt = parts.some(isWaitingForRecording)
         ? new Date(now.getTime() + RECORDING_WAIT_MS)
         : now;
@@ -314,6 +349,18 @@ export class CilsExamsService {
       exam.resultAt = new Date(now.getTime() + resultDelayMinutes * 60_000);
     }
     await manager.getRepository(CilsExam).save(exam);
+  }
+
+  /** A student who could not speak because of us does not pay for the exam. */
+  private async giveBackMissedTalk(
+    exam: CilsExam,
+    parts: CilsExamPart[],
+    now: Date,
+    manager: EntityManager,
+  ): Promise<void> {
+    if (parts.some(isMissedByExaminer)) {
+      await this.accessService.giveBack(exam, now, manager);
+    }
   }
 
   /** Listening, reading and empty writing parts. The rest is for the AI. */
@@ -412,6 +459,8 @@ export class CilsExamsService {
       startedAt: exam.startedAt,
       finishedAt: exam.finishedAt,
       resultAt: exam.resultAt,
+      /** The credit came back because of a problem on our side. */
+      isCreditReturned: exam.creditReturnedAt !== null,
       module: isFinished
         ? null
         : {

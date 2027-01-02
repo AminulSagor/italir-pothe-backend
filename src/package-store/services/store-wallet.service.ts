@@ -7,9 +7,15 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 
 import {
-  CefrCreditGrant,
-  getUsedCefrCredits,
-} from 'src/cefr-test/entities/cefr-credit-grant.entity';
+  EXAM_CREDIT_TYPES,
+  EXAM_CREDITS,
+  isExamCreditType,
+} from 'src/exam-credits/constants/exam-credits.constant';
+import {
+  type ExamCreditGrant,
+  getUsedCredits,
+} from 'src/exam-credits/entities/exam-credit-grant.base';
+import type { ExamCreditPackageType } from 'src/exam-credits/types/exam-credits.type';
 import { UserStreak } from 'src/module-2/scoring/entities/user-streak.entity';
 import { CvEconomyConfig } from '../entities/cv-economy-config.entity';
 import { StoreOrder } from '../entities/store-order.entity';
@@ -391,8 +397,8 @@ export class StoreWalletService {
       wallet.cvCredits += snapshot.cvCreditCount ?? 0;
     }
 
-    if (snapshot.packageType === StorePackageType.CEFR_CREDIT) {
-      await this.grantCefrCredits(order, manager);
+    if (isExamCreditType(snapshot.packageType)) {
+      await this.grantExamCredits(order, snapshot.packageType, manager);
     }
 
     if (snapshot.packageType === StorePackageType.STREAK_FREEZE) {
@@ -518,8 +524,8 @@ export class StoreWalletService {
 
     wallet.cvCredits -= reversal.reversedCvCredits;
 
-    if (snapshot.packageType === StorePackageType.CEFR_CREDIT) {
-      await this.revokeCefrCredits(order.id, manager);
+    if (isExamCreditType(snapshot.packageType)) {
+      await this.revokeExamCredits(order.id, snapshot.packageType, manager);
     }
 
     if (
@@ -570,22 +576,25 @@ export class StoreWalletService {
     return this.mapBalances(order.userId, wallet, manager);
   }
 
-  private lockCefrGrant(
+  private lockExamGrant(
     orderId: string,
+    packageType: ExamCreditPackageType,
     manager: EntityManager,
-  ): Promise<CefrCreditGrant | null> {
-    return manager.getRepository(CefrCreditGrant).findOne({
+  ): Promise<ExamCreditGrant | null> {
+    return manager.getRepository(EXAM_CREDITS[packageType].grant).findOne({
       where: { orderId },
       lock: { mode: 'pessimistic_write' },
     });
   }
 
-  private async grantCefrCredits(
+  private async grantExamCredits(
     order: StoreOrder,
+    packageType: ExamCreditPackageType,
     manager: EntityManager,
   ): Promise<void> {
-    const repository = manager.getRepository(CefrCreditGrant);
-    const existing = await this.lockCefrGrant(order.id, manager);
+    const { grant, countColumn, label } = EXAM_CREDITS[packageType];
+    const repository = manager.getRepository(grant);
+    const existing = await this.lockExamGrant(order.id, packageType, manager);
 
     if (existing) {
       // The store reversed an earlier refund.
@@ -596,10 +605,12 @@ export class StoreWalletService {
       return;
     }
 
-    const credits = order.snapshot.cefrCreditCount ?? 0;
+    const credits = order.snapshot[countColumn] ?? 0;
 
     if (credits < 1) {
-      throw new BadRequestException('The CEFR package has no test credits.');
+      throw new BadRequestException(
+        `The ${label} package has no test credits.`,
+      );
     }
 
     await repository.save(
@@ -613,11 +624,12 @@ export class StoreWalletService {
   }
 
   /** Takes back only the unused credits of this order. */
-  private async revokeCefrCredits(
+  private async revokeExamCredits(
     orderId: string,
+    packageType: ExamCreditPackageType,
     manager: EntityManager,
   ): Promise<void> {
-    const grant = await this.lockCefrGrant(orderId, manager);
+    const grant = await this.lockExamGrant(orderId, packageType, manager);
 
     if (!grant) return;
 
@@ -626,26 +638,28 @@ export class StoreWalletService {
     grant.revokedAt = new Date();
     grant.refundHold = false;
     grant.refundRequestedAt = null;
-    await manager.getRepository(CefrCreditGrant).save(grant);
+    await manager.getRepository(EXAM_CREDITS[packageType].grant).save(grant);
   }
 
   /** Takes back the unused credits of refunded units of an active order. */
-  async reverseCefrUnits(
+  async reverseExamCreditUnits(
     order: StoreOrder,
+    packageType: ExamCreditPackageType,
     units: number,
     manager: EntityManager,
   ): Promise<number> {
     const { snapshot, reversal } = order;
-    const grant = await this.lockCefrGrant(order.id, manager);
+    const { grant: entity, countColumn } = EXAM_CREDITS[packageType];
+    const grant = await this.lockExamGrant(order.id, packageType, manager);
     const reversedNow = Math.min(
       grant?.remainingCredits ?? 0,
-      ((snapshot.cefrCreditCount ?? 0) / snapshot.quantity) * units,
+      ((snapshot[countColumn] ?? 0) / snapshot.quantity) * units,
     );
 
     if (grant) {
       grant.remainingCredits -= reversedNow;
       grant.revokedCredits += reversedNow;
-      await manager.getRepository(CefrCreditGrant).save(grant);
+      await manager.getRepository(entity).save(grant);
     }
 
     reversal.refundedQuantity += units;
@@ -658,30 +672,35 @@ export class StoreWalletService {
    * One used test ends our own refund. The credits stay blocked while the
    * store processes the refund, so none can be spent in between.
    */
-  async holdCefrCreditsForRefund(
+  async holdExamCreditsForRefund(
     orderId: string,
+    packageType: ExamCreditPackageType,
     manager: EntityManager,
   ): Promise<void> {
-    const grant = await this.lockCefrGrant(orderId, manager);
+    const { grant: entity, label } = EXAM_CREDITS[packageType];
+    const grant = await this.lockExamGrant(orderId, packageType, manager);
 
     if (!grant) {
-      throw new ConflictException('This order has no CEFR test credits.');
+      throw new ConflictException(`This order has no ${label} test credits.`);
     }
 
-    if (getUsedCefrCredits(grant) > 0) {
+    if (getUsedCredits(grant) > 0) {
       throw new ConflictException(
         'This purchase cannot be refunded because a test credit was already used.',
       );
     }
 
     grant.refundHold = true;
-    await manager.getRepository(CefrCreditGrant).save(grant);
+    await manager.getRepository(entity).save(grant);
   }
 
-  async releaseCefrRefundHold(orderId: string): Promise<void> {
-    await this.dataSource
-      .getRepository(CefrCreditGrant)
-      .update({ orderId, refundHold: true }, { refundHold: false });
+  /** Does nothing for orders without exam credits. */
+  async releaseExamRefundHold(orderId: string): Promise<void> {
+    for (const packageType of EXAM_CREDIT_TYPES) {
+      await this.dataSource
+        .getRepository(EXAM_CREDITS[packageType].grant)
+        .update({ orderId, refundHold: true }, { refundHold: false });
+    }
   }
 
   /** Takes back the unused freezes of refunded units of an active order. */

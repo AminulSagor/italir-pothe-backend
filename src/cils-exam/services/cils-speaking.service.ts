@@ -98,8 +98,7 @@ export class CilsSpeakingService {
         maxSeconds,
       };
     } catch (error) {
-      // The student could not use this talk, so it does not count.
-      await this.partRepository.decrement({ id: part.id }, 'voiceSessions', 1);
+      await this.examsService.cancelTalk(userId, examId, part.id);
       throw error;
     }
   }

@@ -33,6 +33,10 @@ export const isSilent = ({
   (!response ||
     CILS_RESPONSE_TYPES[CilsSkill.SPEAKING][part].isEmpty(response));
 
+/** The AI examiner never opened, so the student could not take this part. */
+export const isMissedByExaminer = (part: CilsExamPart): boolean =>
+  part.examinerFailed && !part.voiceSessions;
+
 /** The student talked, but the phone has not sent the recording yet. */
 export const isWaitingForRecording = (part: CilsExamPart): boolean =>
   part.skill === CilsSkill.SPEAKING &&

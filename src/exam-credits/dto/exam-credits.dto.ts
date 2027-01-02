@@ -22,7 +22,7 @@ const PRODUCT_ID = /^[A-Za-z0-9._-]*$/;
 const PRODUCT_ID_MESSAGE =
   'Store product IDs may contain only letters, numbers, dots, underscores and hyphens.';
 
-export class CefrFreeTrialDto {
+export class ExamFreeTrialDto {
   @IsBoolean()
   active: boolean;
 
@@ -33,7 +33,7 @@ export class CefrFreeTrialDto {
 }
 
 /** Empty IDs are allowed: the pack is then hidden in that store. */
-class CefrStoreProductsDto {
+class ExamStoreProductsDto {
   @IsOptional()
   @IsString()
   @MaxLength(255)
@@ -47,7 +47,7 @@ class CefrStoreProductsDto {
   appleProductId?: string | null;
 }
 
-export class CefrCreditTierDto extends CefrStoreProductsDto {
+export class ExamCreditTierDto extends ExamStoreProductsDto {
   /** Missing for a new tier. */
   @IsOptional()
   @IsUUID()
@@ -67,7 +67,7 @@ export class CefrCreditTierDto extends CefrStoreProductsDto {
   enabled: boolean;
 }
 
-export class UpdateCefrPricingDto extends CefrStoreProductsDto {
+export class UpdateExamPricingDto extends ExamStoreProductsDto {
   @IsBoolean()
   active: boolean;
 
@@ -92,22 +92,22 @@ export class UpdateCefrPricingDto extends CefrStoreProductsDto {
   maxOrderCap: number;
 
   @ValidateNested()
-  @Type(() => CefrFreeTrialDto)
-  freeTrial: CefrFreeTrialDto;
+  @Type(() => ExamFreeTrialDto)
+  freeTrial: ExamFreeTrialDto;
 
   @IsArray()
   @ArrayMaxSize(20)
   @ValidateNested({ each: true })
-  @Type(() => CefrCreditTierDto)
-  tiers: CefrCreditTierDto[];
+  @Type(() => ExamCreditTierDto)
+  tiers: ExamCreditTierDto[];
 }
 
-export class CefrPacksQueryDto {
+export class ExamPacksQueryDto {
   @IsEnum(StorePaymentProvider)
   provider: StorePaymentProvider;
 }
 
-export class AdminCefrPurchasesQueryDto {
+export class ExamPurchasesQueryDto {
   @IsOptional()
   @IsString()
   @MaxLength(120)
@@ -127,7 +127,7 @@ export class AdminCefrPurchasesQueryDto {
   limit?: number;
 }
 
-export class RequestCefrRefundDto {
+export class RequestExamRefundDto {
   @IsOptional()
   @IsString()
   @MaxLength(500)

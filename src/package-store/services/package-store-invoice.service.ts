@@ -1175,6 +1175,10 @@ export class PackageStoreInvoiceService {
       rows.push(`${snapshot.cefrCreditCount} CEFR test credits`);
     }
 
+    if (snapshot.cilsCreditCount) {
+      rows.push(`${snapshot.cilsCreditCount} CILS exam credits`);
+    }
+
     if (
       snapshot.protectionDurationDays !== null &&
       snapshot.protectionDurationDays !== undefined

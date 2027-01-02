@@ -149,6 +149,8 @@ export class CilsResultsService {
       totalScore: isPublished ? exam.totalScore : null,
       maxTotalScore: MAX_TOTAL_SCORE,
       passed: isPublished ? exam.passed : null,
+      /** The credit came back because of a problem on our side. */
+      isCreditReturned: exam.creditReturnedAt !== null,
     };
   }
 

@@ -1,8 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, IsNull, MoreThan, Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 
 import { AiTutorLearnerProfile } from '../../ai-tutor/entities/ai-tutor-learner-profile.entity';
+import {
+  countCredits,
+  returnCredit,
+  takeCredit,
+} from '../../exam-credits/utils/credit-grant.util';
 import { CefrCreditGrant } from '../entities/cefr-credit-grant.entity';
 import { CefrSettings } from '../entities/cefr-settings.entity';
 import { CefrUserState } from '../entities/cefr-user-state.entity';
@@ -33,8 +38,6 @@ export class CefrAccessService {
     private readonly settingsRepository: Repository<CefrSettings>,
     @InjectRepository(CefrUserState)
     private readonly stateRepository: Repository<CefrUserState>,
-    @InjectRepository(CefrCreditGrant)
-    private readonly grantRepository: Repository<CefrCreditGrant>,
     @InjectRepository(AiTutorLearnerProfile)
     private readonly legacyProfileRepository: Repository<AiTutorLearnerProfile>,
   ) {}
@@ -99,11 +102,11 @@ export class CefrAccessService {
   }
 
   async getCredits(userId: string): Promise<number> {
-    const total = await this.grantRepository.sum('remainingCredits', {
+    return countCredits(
+      CefrCreditGrant,
       userId,
-      refundHold: false,
-    });
-    return Number(total ?? 0);
+      this.settingsRepository.manager,
+    );
   }
 
   /**
@@ -121,27 +124,10 @@ export class CefrAccessService {
       return { chargeSource: CefrTestChargeSource.FREE, creditGrantId: null };
     }
 
-    // Oldest purchase first; one waiting for a refund is used last.
-    const repository = manager.getRepository(CefrCreditGrant);
-    const grant = await repository.findOne({
-      where: { userId, remainingCredits: MoreThan(0), refundHold: false },
-      order: {
-        refundRequestedAt: { direction: 'ASC', nulls: 'FIRST' },
-        createdAt: 'ASC',
-      },
-      lock: { mode: 'pessimistic_write' },
-    });
-    if (!grant) return null;
-
-    grant.remainingCredits -= 1;
-    // A used purchase can no longer be refunded by us.
-    grant.refundRequestedAt = null;
-    grant.refundRequestReason = null;
-    await repository.save(grant);
-    return {
-      chargeSource: CefrTestChargeSource.CREDIT,
-      creditGrantId: grant.id,
-    };
+    const creditGrantId = await takeCredit(CefrCreditGrant, userId, manager);
+    return creditGrantId
+      ? { chargeSource: CefrTestChargeSource.CREDIT, creditGrantId }
+      : null;
   }
 
   /** Gives back exactly what takeTest used. Call after lockUser. */
@@ -151,14 +137,9 @@ export class CefrAccessService {
     manager: EntityManager,
   ): Promise<void> {
     if (charge.chargeSource === CefrTestChargeSource.CREDIT) {
-      if (!charge.creditGrantId) return;
-      // Nothing to give back when the store already refunded the purchase.
-      await manager
-        .getRepository(CefrCreditGrant)
-        .update(
-          { id: charge.creditGrantId, revokedAt: IsNull() },
-          { remainingCredits: () => '"remainingCredits" + 1' },
-        );
+      if (charge.creditGrantId) {
+        await returnCredit(CefrCreditGrant, charge.creditGrantId, manager);
+      }
       return;
     }
     const used = await this.getTestsTaken(userId, manager);

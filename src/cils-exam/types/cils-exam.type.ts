@@ -52,6 +52,12 @@ export const CILS_OPEN_STATUSES: readonly CilsExamStatus[] = [
   CilsExamStatus.IN_PROGRESS,
 ];
 
+/** What an exam was paid with. */
+export enum CilsChargeSource {
+  FREE = 'free',
+  CREDIT = 'credit',
+}
+
 export type CilsModuleScores = Record<CilsSkill, number>;
 
 /** One thing said in the speaking module. */

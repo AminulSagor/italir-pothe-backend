@@ -8,7 +8,11 @@ import {
 } from 'typeorm';
 
 import type { CilsModuleScores } from '../types/cils-exam.type';
-import { CilsExamStatus, CilsSkill } from '../types/cils-exam.type';
+import {
+  CilsChargeSource,
+  CilsExamStatus,
+  CilsSkill,
+} from '../types/cils-exam.type';
 
 /** One full exam of a student: all four modules, one after another. */
 @Entity('cils_exams')
@@ -72,6 +76,18 @@ export class CilsExam {
 
   @Column({ type: 'boolean', nullable: true })
   passed: boolean | null;
+
+  /** Null until the exam starts. */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  chargeSource: CilsChargeSource | null;
+
+  /** The purchase a credit came from. */
+  @Column({ type: 'uuid', nullable: true })
+  creditGrantId: string | null;
+
+  /** Set when the free exam or the credit was given back. */
+  @Column({ type: 'timestamptz', nullable: true })
+  creditReturnedAt: Date | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

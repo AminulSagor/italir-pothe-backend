@@ -56,6 +56,13 @@ export class StorePackageEntitlement {
   })
   cefrCreditCount: number | null;
 
+  /** CILS exam credits. */
+  @Column({
+    type: 'integer',
+    nullable: true,
+  })
+  cilsCreditCount: number | null;
+
   @Column({
     type: 'enum',
     enum: StreakProtectionMode,

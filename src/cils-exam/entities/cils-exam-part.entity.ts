@@ -73,6 +73,10 @@ export class CilsExamPart {
   @Column({ type: 'smallint', default: 0 })
   voiceSessions: number;
 
+  /** Speaking only: the AI examiner could not be opened at least once. */
+  @Column({ type: 'boolean', default: false })
+  examinerFailed: boolean;
+
   /** Speaking only. */
   @Column({ type: 'uuid', nullable: true })
   recordingFileId: string | null;
