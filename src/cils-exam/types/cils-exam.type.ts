@@ -41,4 +41,21 @@ export enum CilsExamStatus {
   IN_PROGRESS = 'in_progress',
   /** Finished by the student or by the clock. Waits for its marks. */
   GRADING = 'grading',
+  /** The marks are ready, but the student does not see them yet. */
+  GRADED = 'graded',
+  PUBLISHED = 'published',
+}
+
+/** The student can still work in these. */
+export const CILS_OPEN_STATUSES: readonly CilsExamStatus[] = [
+  CilsExamStatus.PREPARED,
+  CilsExamStatus.IN_PROGRESS,
+];
+
+export type CilsModuleScores = Record<CilsSkill, number>;
+
+/** One thing said in the speaking module. */
+export interface CilsSpeakingTurn {
+  speaker: 'examiner' | 'student';
+  text: string;
 }

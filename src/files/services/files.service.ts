@@ -1312,6 +1312,7 @@ export class FilesService {
       FilePurpose.SKILL_BUILDER_AUDIO,
       FilePurpose.PLAY_LEARN_AUDIO,
       FilePurpose.CILS_AUDIO,
+      FilePurpose.CILS_SPEAKING_AUDIO,
     ];
 
     const videoPurposes = [

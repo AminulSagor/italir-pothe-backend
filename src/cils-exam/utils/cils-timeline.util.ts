@@ -24,7 +24,7 @@ export const SKIPPABLE_BREAKS: readonly CilsSkill[] = [
 ];
 
 /** The roleplay takes 2 to 3 minutes. */
-const ROLEPLAY_SECONDS = 3 * MINUTE;
+export const ROLEPLAY_SECONDS = 3 * MINUTE;
 /** To pick the situation and, later, the topic. */
 const CHOICE_SECONDS = MINUTE;
 /** After the last module, answers kept on the phone can still arrive. */

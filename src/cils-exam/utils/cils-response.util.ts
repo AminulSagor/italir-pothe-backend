@@ -5,6 +5,7 @@ import type {
   CilsPart,
   CilsResponse,
   CilsSetContent,
+  CilsSpeakingTurn,
 } from '../types/cils-exam.type';
 import { CilsSkill } from '../types/cils-exam.type';
 import { hideExample } from './cils-cloze.util';
@@ -17,6 +18,11 @@ interface CilsResponseType {
 }
 
 const MAX_TEXT_LENGTH = 5000;
+const MAX_TURNS = 200;
+const MAX_TURN_LENGTH = 2000;
+
+/** Speaking: where the picked situation or topic is kept. */
+export const CILS_CHOICE_KEYS = { 1: 'roleIndex', 2: 'topicIndex' } as const;
 
 const listOf = <T>(content: Record<string, unknown>, key: string) =>
   content[key] as T[];
@@ -81,13 +87,41 @@ const choices: CilsResponseType = {
   isEmpty: hasNoAnswers('choices'),
 };
 
-/** The student picks one of two: {"roleIndex": 1} */
-const pick = (key: string, options: string): CilsResponseType => ({
-  read: (raw, content) => ({
-    [key]: readIndex(raw[key], listOf(content, options).length, key),
-  }),
-  isEmpty: (response) => response[key] === null,
-});
+const readTurns = (value: unknown): CilsSpeakingTurn[] => {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_TURNS) {
+    return refuse(`turns must be a list with at most ${MAX_TURNS} turns.`);
+  }
+  return (value as (Partial<CilsSpeakingTurn> | null)[]).map((turn) => {
+    const { speaker, text } = turn ?? {};
+    if (
+      (speaker !== 'examiner' && speaker !== 'student') ||
+      typeof text !== 'string' ||
+      text.length > MAX_TURN_LENGTH
+    ) {
+      return refuse('Every turn needs a speaker and a short text.');
+    }
+    return { speaker, text: text.trim() };
+  });
+};
+
+/**
+ * The student picks one of two and talks:
+ * {"roleIndex": 1, "turns": [{"speaker": "student", "text": "Buongiorno"}]}
+ */
+const talk = (part: CilsPart, options: string): CilsResponseType => {
+  const key = CILS_CHOICE_KEYS[part];
+  return {
+    read: (raw, content) => ({
+      [key]: readIndex(raw[key], listOf(content, options).length, key),
+      turns: readTurns(raw.turns),
+    }),
+    isEmpty: (response) =>
+      !listOf<CilsSpeakingTurn>(response, 'turns').some(
+        (turn) => turn.speaker === 'student' && /\p{L}/u.test(turn.text),
+      ),
+  };
+};
 
 export const CILS_RESPONSE_TYPES: Record<
   CilsSkill,
@@ -153,7 +187,7 @@ export const CILS_RESPONSE_TYPES: Record<
     },
   },
   [CilsSkill.SPEAKING]: {
-    1: pick('roleIndex', 'roles'),
-    2: pick('topicIndex', 'topics'),
+    1: talk(1, 'roles'),
+    2: talk(2, 'topics'),
   },
 };

@@ -43,6 +43,8 @@ export class GeminiLiveService {
     systemInstruction: string;
     resumptionHandle?: string | null;
     tools?: Record<string, unknown>[];
+    /** How long the speaker must be quiet before the AI answers. */
+    silenceMs?: number;
   }) {
     const now = Date.now();
     const sessionLifetimeSeconds = Math.min(
@@ -65,10 +67,9 @@ export class GeminiLiveService {
             500,
           ),
           endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-          silenceDurationMs: this.numberConfig(
-            'GEMINI_VAD_SILENCE_DURATION_MS',
-            900,
-          ),
+          silenceDurationMs:
+            options.silenceMs ??
+            this.numberConfig('GEMINI_VAD_SILENCE_DURATION_MS', 900),
         },
         activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
         turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY',

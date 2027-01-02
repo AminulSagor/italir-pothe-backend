@@ -37,6 +37,7 @@ export class CilsExamPaperService {
         endsAt: null,
         startedAt: null,
         finishedAt: null,
+        resultAt: null,
       }),
     );
     const parts = manager.getRepository(CilsExamPart);

@@ -13,12 +13,19 @@ import { SaveCilsAnswerDto, SubmitCilsModuleDto } from '../dto/cils-exam.dto';
 import { CilsExamPart } from '../entities/cils-exam-part.entity';
 import { CilsExam } from '../entities/cils-exam.entity';
 import {
+  CILS_OPEN_STATUSES,
   CILS_SKILL_ORDER,
   CilsExamStatus,
+  type CilsPart,
+  type CilsResponse,
   CilsSkill,
 } from '../types/cils-exam.type';
-import { CILS_RESPONSE_TYPES } from '../utils/cils-response.util';
+import {
+  CILS_CHOICE_KEYS,
+  CILS_RESPONSE_TYPES,
+} from '../utils/cils-response.util';
 import { scoreWithoutAi } from '../utils/cils-score.util';
+import { isWaitingForRecording } from '../utils/cils-speaking.util';
 import { CILS_STUDENT_CONTENT } from '../utils/cils-student-content.util';
 import {
   type CilsTimeline,
@@ -29,8 +36,16 @@ import {
 } from '../utils/cils-timeline.util';
 import { CilsExamPaperService } from './cils-exam-paper.service';
 import { CilsMediaService } from './cils-media.service';
+import { CilsSettingsService } from './cils-settings.service';
 
 const OVERDUE_BATCH_SIZE = 100;
+/** New talks after a lost line are part of this. */
+const MAX_VOICE_SESSIONS = 5;
+/** The AI marks an exam without its recordings after this time. */
+const RECORDING_WAIT_MS = 5 * 60 * 1000;
+
+const isOver = (exam: CilsExam): boolean =>
+  !CILS_OPEN_STATUSES.includes(exam.status);
 
 const readTimeline = (exam: CilsExam): CilsTimeline | null =>
   exam.startsAt && exam.endsAt
@@ -53,6 +68,7 @@ export class CilsExamsService {
     private readonly examRepository: Repository<CilsExam>,
     private readonly paperService: CilsExamPaperService,
     private readonly mediaService: CilsMediaService,
+    private readonly settingsService: CilsSettingsService,
   ) {}
 
   /**
@@ -67,7 +83,7 @@ export class CilsExamsService {
       const open = await manager.getRepository(CilsExam).findOne({
         where: {
           userId,
-          status: In([CilsExamStatus.PREPARED, CilsExamStatus.IN_PROGRESS]),
+          status: In(CILS_OPEN_STATUSES),
         },
         lock: { mode: 'pessimistic_write' },
       });
@@ -138,6 +154,47 @@ export class CilsExamsService {
     });
   }
 
+  /** Fixes the picked situation or topic and counts one talk with the AI. */
+  async openTalk(
+    userId: string,
+    examId: string,
+    partNumber: CilsPart,
+    choice: number,
+  ): Promise<{ part: CilsExamPart; endsAt: Date }> {
+    return this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+      const exam = await this.lockExam(userId, examId, manager);
+      await this.catchUp(exam, now, manager);
+      this.assertModuleStarted(exam, CilsSkill.SPEAKING, now);
+
+      const [part] = await this.findParts(
+        exam.id,
+        CilsSkill.SPEAKING,
+        manager,
+        partNumber,
+      );
+      if (
+        !exam.endsAt ||
+        part.lockedAt ||
+        !this.isOpen(exam, CilsSkill.SPEAKING, now)
+      ) {
+        throw new ConflictException('The speaking module is over.');
+      }
+      if (part.voiceSessions >= MAX_VOICE_SESSIONS) {
+        throw new ConflictException('This part was started too many times.');
+      }
+      const key = CILS_CHOICE_KEYS[partNumber];
+      this.writeAnswer(
+        part,
+        { part: partNumber, response: { ...part.response, [key]: choice } },
+        now,
+      );
+      part.voiceSessions += 1;
+      await manager.getRepository(CilsExamPart).save(part);
+      return { part, endsAt: exam.endsAt };
+    });
+  }
+
   /** Hands in a module before its time is over. */
   async submitModule(
     userId: string,
@@ -147,7 +204,7 @@ export class CilsExamsService {
   ) {
     return this.change(userId, examId, async (exam, now, manager) => {
       // The same request can arrive again after the exam has ended.
-      if (exam.status === CilsExamStatus.GRADING) return;
+      if (isOver(exam)) return;
       this.assertModuleStarted(exam, skill, now);
 
       const parts = await this.findParts(exam.id, skill, manager);
@@ -248,24 +305,30 @@ export class CilsExamsService {
     else {
       exam.status = CilsExamStatus.GRADING;
       exam.finishedAt = now;
-      await this.markWithoutAi(exam.id, now, manager);
+      const parts = await this.markWithoutAi(exam.id, now, manager);
+      exam.gradeAt = parts.some(isWaitingForRecording)
+        ? new Date(now.getTime() + RECORDING_WAIT_MS)
+        : now;
+      const { resultDelayMinutes } =
+        await this.settingsService.getSettings(manager);
+      exam.resultAt = new Date(now.getTime() + resultDelayMinutes * 60_000);
     }
     await manager.getRepository(CilsExam).save(exam);
   }
 
-  /** Listening, reading and every empty part. The AI marks the others. */
+  /** Listening, reading and empty writing parts. The rest is for the AI. */
   private async markWithoutAi(
     examId: string,
     now: Date,
     manager: EntityManager,
-  ): Promise<void> {
+  ): Promise<CilsExamPart[]> {
     const repository = manager.getRepository(CilsExamPart);
     const parts = await repository.findBy({ examId });
     for (const part of parts) {
       part.lockedAt ??= now;
       part.score = scoreWithoutAi(part);
     }
-    await repository.save(parts);
+    return repository.save(parts);
   }
 
   private async findParts(
@@ -286,10 +349,17 @@ export class CilsExamsService {
     now: Date,
   ): void {
     part.response = CILS_RESPONSE_TYPES[part.skill][part.part].read(
-      response,
+      this.keepTalk(part, response),
       part.content,
     );
     part.answeredAt = now;
+  }
+
+  /** After a talk has started, its situation and its words stay. */
+  private keepTalk(part: CilsExamPart, response: CilsResponse): CilsResponse {
+    if (!part.voiceSessions || !part.response) return response;
+    const key = CILS_CHOICE_KEYS[part.part];
+    return { ...part.response, ...response, [key]: part.response[key] };
   }
 
   /** Answers are refused before the module starts and after the exam. */
@@ -326,17 +396,22 @@ export class CilsExamsService {
 
   /** The current module with its questions. In a break it is the next one. */
   private async toState(exam: CilsExam) {
-    const isFinished = exam.status === CilsExamStatus.GRADING;
+    const isFinished = isOver(exam);
     const parts = isFinished
       ? []
       : await this.findParts(exam.id, exam.currentSkill);
     return {
       id: exam.id,
-      status: exam.status,
+      // That the marks are ready stays hidden until the result is out.
+      status:
+        exam.status === CilsExamStatus.GRADED
+          ? CilsExamStatus.GRADING
+          : exam.status,
       /** The phone counts down from this, not from its own clock. */
       serverTime: new Date(),
       startedAt: exam.startedAt,
       finishedAt: exam.finishedAt,
+      resultAt: exam.resultAt,
       module: isFinished
         ? null
         : {

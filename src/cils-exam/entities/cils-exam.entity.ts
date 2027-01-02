@@ -7,6 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+import type { CilsModuleScores } from '../types/cils-exam.type';
 import { CilsExamStatus, CilsSkill } from '../types/cils-exam.type';
 
 /** One full exam of a student: all four modules, one after another. */
@@ -47,6 +48,30 @@ export class CilsExam {
 
   @Column({ type: 'timestamptz', nullable: true })
   finishedAt: Date | null;
+
+  /** When the AI marks it, or tries again after a problem. */
+  @Column({ type: 'timestamptz', nullable: true })
+  gradeAt: Date | null;
+
+  @Column({ type: 'integer', default: 0 })
+  gradingAttempts: number;
+
+  /** The student gets the result at this time, if the marks are ready. */
+  @Column({ type: 'timestamptz', nullable: true })
+  resultAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  publishedAt: Date | null;
+
+  /** 0 to 12 for each module. */
+  @Column({ type: 'jsonb', nullable: true })
+  moduleScores: CilsModuleScores | null;
+
+  @Column({ type: 'smallint', nullable: true })
+  totalScore: number | null;
+
+  @Column({ type: 'boolean', nullable: true })
+  passed: boolean | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

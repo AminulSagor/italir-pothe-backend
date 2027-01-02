@@ -12,6 +12,12 @@ import {
 import type { CilsPart } from '../types/cils-exam.type';
 import { CILS_PARTS } from '../types/cils-exam.type';
 
+export class StartCilsTalkDto {
+  /** Position of the picked situation or topic. */
+  @IsIn([0, 1])
+  choice: number;
+}
+
 export class SaveCilsAnswerDto {
   @IsIn(CILS_PARTS)
   part: CilsPart;

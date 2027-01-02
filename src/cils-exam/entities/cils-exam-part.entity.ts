@@ -64,4 +64,16 @@ export class CilsExamPart {
   /** 0 to 6, not rounded. Null while it is not marked. */
   @Column({ type: 'double precision', nullable: true })
   score: number | null;
+
+  /** Written by the AI, in Italian. */
+  @Column({ type: 'text', nullable: true })
+  feedback: string | null;
+
+  /** Speaking only: talks opened with the AI examiner. */
+  @Column({ type: 'smallint', default: 0 })
+  voiceSessions: number;
+
+  /** Speaking only. */
+  @Column({ type: 'uuid', nullable: true })
+  recordingFileId: string | null;
 }
