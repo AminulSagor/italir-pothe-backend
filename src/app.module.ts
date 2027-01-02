@@ -59,6 +59,7 @@ import { ProEntitlementsModule } from './pro-entitlements/pro-entitlements.modul
 import { ClientRuntimeConfigModule } from './client-runtime-config/client-runtime-config.module';
 import { AudioManagementModule } from './audio-management/audio-management.module';
 import { PlayLearnModule } from './play-learn/play-learn.module';
+import { CilsExamModule } from './cils-exam/cils-exam.module';
 
 @Module({
   imports: [
@@ -152,6 +153,7 @@ import { PlayLearnModule } from './play-learn/play-learn.module';
     ClientRuntimeConfigModule,
     AudioManagementModule,
     PlayLearnModule,
+    CilsExamModule,
   ],
   controllers: [AppController],
   providers: [AppService],

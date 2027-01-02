@@ -1301,6 +1301,7 @@ export class FilesService {
       FilePurpose.CV_GENERATED_IMAGE,
       FilePurpose.CV_REFERENCE_IMAGE,
       FilePurpose.PLAY_LEARN_IMAGE,
+      FilePurpose.CILS_IMAGE,
     ];
 
     const audioPurposes = [
@@ -1310,6 +1311,7 @@ export class FilesService {
       FilePurpose.SURVIVAL_AUDIO,
       FilePurpose.SKILL_BUILDER_AUDIO,
       FilePurpose.PLAY_LEARN_AUDIO,
+      FilePurpose.CILS_AUDIO,
     ];
 
     const videoPurposes = [

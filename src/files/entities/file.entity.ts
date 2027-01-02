@@ -36,6 +36,8 @@ export enum FilePurpose {
   CV_REFERENCE_IMAGE = 'cv_reference_image',
   PLAY_LEARN_AUDIO = 'play_learn_audio',
   PLAY_LEARN_IMAGE = 'play_learn_image',
+  CILS_AUDIO = 'cils_audio',
+  CILS_IMAGE = 'cils_image',
 }
 
 export enum FileVisibility {
