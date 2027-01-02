@@ -13,7 +13,10 @@ import {
 
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface';
-import { CefrPacksQueryDto, RequestCefrRefundDto } from '../dto/cefr-credits.dto';
+import {
+  ExamPacksQueryDto,
+  RequestExamRefundDto,
+} from '../../exam-credits/dto/exam-credits.dto';
 import { CefrPricingService } from '../services/cefr-pricing.service';
 import { CefrPurchasesService } from '../services/cefr-purchases.service';
 
@@ -27,7 +30,7 @@ export class CefrCreditsController {
   ) {}
 
   @Get('packs')
-  async getPacks(@Query() query: CefrPacksQueryDto) {
+  async getPacks(@Query() query: ExamPacksQueryDto) {
     return this.pricingService.getPacks(query.provider);
   }
 
@@ -40,7 +43,7 @@ export class CefrCreditsController {
   async requestRefund(
     @Req() request: AuthenticatedRequest,
     @Param('orderId', ParseUUIDPipe) orderId: string,
-    @Body() dto: RequestCefrRefundDto,
+    @Body() dto: RequestExamRefundDto,
   ) {
     return this.purchasesService.requestRefund(
       this.requireUserId(request),

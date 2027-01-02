@@ -15,9 +15,9 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface';
 import { UserRole } from '../../users/entities/user.entity';
 import {
-  AdminCefrPurchasesQueryDto,
-  UpdateCefrPricingDto,
-} from '../dto/cefr-credits.dto';
+  ExamPurchasesQueryDto,
+  UpdateExamPricingDto,
+} from '../../exam-credits/dto/exam-credits.dto';
 import { CefrPricingService } from '../services/cefr-pricing.service';
 import { CefrPurchasesService } from '../services/cefr-purchases.service';
 
@@ -39,7 +39,7 @@ export class AdminCefrCreditsController {
   @Put('pricing')
   async updatePricing(
     @Req() request: AuthenticatedRequest,
-    @Body() dto: UpdateCefrPricingDto,
+    @Body() dto: UpdateExamPricingDto,
   ) {
     const adminId = request.user?.id ?? request.user?.sub;
     if (!adminId) {
@@ -49,7 +49,7 @@ export class AdminCefrCreditsController {
   }
 
   @Get('purchases')
-  async getPurchases(@Query() query: AdminCefrPurchasesQueryDto) {
+  async getPurchases(@Query() query: ExamPurchasesQueryDto) {
     return this.purchasesService.getAdminPurchases(query);
   }
 }

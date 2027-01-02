@@ -46,6 +46,11 @@ ${questions
   )
   .join('\n')}
 
+SHOWING THE QUESTION NUMBER
+- Just before you ask question 2, and just before every later numbered question, call show_question with its number. Then ask the question.
+- Do not call it when you repeat a question or ask a follow-up.
+- Never say the number and never mention this to the student.
+
 STOPPING POINT
 - Questions 1 to 5 are for everybody.
 - Ask question 6 only if the answer to question 5 was long, clear and well connected, with reasons.

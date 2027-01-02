@@ -275,6 +275,17 @@ export class S3Service {
     await pipeline(result.Body, createWriteStream(params.destinationPath));
   }
 
+  /** For small files only. */
+  async downloadObject(storageKey: string): Promise<Buffer> {
+    const result = await this.s3Client.send(
+      new GetObjectCommand({ Bucket: this.bucketName, Key: storageKey }),
+    );
+    if (!result.Body) {
+      throw new InternalServerErrorException('S3 object body is empty.');
+    }
+    return Buffer.from(await result.Body.transformToByteArray());
+  }
+
   async getObjectMetadata(storageKey: string): Promise<S3ObjectMetadata> {
     try {
       const result = await this.s3Client.send(

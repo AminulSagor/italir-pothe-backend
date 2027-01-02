@@ -5,8 +5,6 @@ import { AiConsentModule } from '../ai-consent/ai-consent.module';
 import { AiTutorLearnerProfile } from '../ai-tutor/entities/ai-tutor-learner-profile.entity';
 import { GeminiLiveService } from '../ai-tutor/gemini-live.service';
 import { PackageStoreModule } from '../package-store/package-store.module';
-import { StoreOrder } from '../package-store/entities/store-order.entity';
-import { StorePackage } from '../package-store/entities/store-package.entity';
 import { AdminCefrCreditsController } from './controllers/admin-cefr-credits.controller';
 import { AdminCefrQuestionsController } from './controllers/admin-cefr-questions.controller';
 import { CefrCreditsController } from './controllers/cefr-credits.controller';
@@ -40,8 +38,6 @@ import { CefrTestService } from './services/cefr-test.service';
       CefrTest,
       CefrTestAnswer,
       CefrUserState,
-      StoreOrder,
-      StorePackage,
     ]),
   ],
   controllers: [
