@@ -60,6 +60,9 @@ export enum CilsChargeSource {
 
 export type CilsModuleScores = Record<CilsSkill, number>;
 
+/** Marks of the admin, such as {"writing2": 4.5}. The other parts keep the AI mark. */
+export type CilsAdminMarks = Partial<Record<`${CilsSkill}${CilsPart}`, number>>;
+
 /** One thing said in the speaking module. */
 export interface CilsSpeakingTurn {
   speaker: 'examiner' | 'student';

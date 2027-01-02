@@ -62,7 +62,10 @@ export class CilsMediaService {
 
   /** Links to open the files. A file that is gone is left out. */
   async getLinks(set: SetWithMedia) {
-    const fileIds = readFiles(set).map((item) => item.fileId);
+    return this.openFiles(readFiles(set).map((item) => item.fileId));
+  }
+
+  async openFiles(fileIds: string[]) {
     if (!fileIds.length) return [];
 
     const [files, assets] = await Promise.all([

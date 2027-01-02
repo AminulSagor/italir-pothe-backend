@@ -21,6 +21,7 @@ import { CilsExam } from './cils-exam.entity';
 @Unique('UQ_cils_exam_parts_part', ['examId', 'skill', 'part'])
 @Check('CHK_cils_exam_parts_part', `"part" BETWEEN 1 AND 2`)
 @Check('CHK_cils_exam_parts_score', `"score" BETWEEN 0 AND 6`)
+@Check('CHK_cils_exam_parts_admin_score', `"adminScore" BETWEEN 0 AND 6`)
 export class CilsExamPart {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -61,9 +62,13 @@ export class CilsExamPart {
   @Column({ type: 'timestamptz', nullable: true })
   lockedAt: Date | null;
 
-  /** 0 to 6, not rounded. Null while it is not marked. */
+  /** 0 to 6, not rounded. Null while it is not marked. An admin never changes it. */
   @Column({ type: 'double precision', nullable: true })
   score: number | null;
+
+  /** Published mark of the admin. It counts in place of the score. */
+  @Column({ type: 'double precision', nullable: true })
+  adminScore: number | null;
 
   /** Written by the AI, in Italian. */
   @Column({ type: 'text', nullable: true })

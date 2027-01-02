@@ -1,17 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, LessThan, MoreThan, Repository } from 'typeorm';
 
 import { CilsExamPart } from '../entities/cils-exam-part.entity';
 import { CilsExam } from '../entities/cils-exam.entity';
-import {
-  CILS_SKILL_ORDER,
-  CilsExamStatus,
-  type CilsModuleScores,
-  CilsSkill,
-} from '../types/cils-exam.type';
-import { getExamResult, getModuleScore } from '../utils/cils-score.util';
+import { CilsExamStatus, CilsSkill } from '../types/cils-exam.type';
+import { getExamResult, getModuleScores } from '../utils/cils-score.util';
 import { CilsMarkingService } from './cils-marking.service';
 
 /** Small, because the recordings are in memory while the AI listens. */
@@ -19,6 +14,8 @@ const BATCH_SIZE = 2;
 /** A server that stops while marking frees its exams after this time. */
 const CLAIM_MS = 15 * 60 * 1000;
 const MAX_RETRY_MINUTES = 60;
+/** Longer than the AI needs, so an exam it is marking now is left alone. */
+const MARKING_MS = 5 * 60 * 1000;
 
 const isAiPart = (part: CilsExamPart): boolean =>
   part.skill === CilsSkill.WRITING || part.skill === CilsSkill.SPEAKING;
@@ -58,6 +55,21 @@ export class CilsGradingService {
     }
   }
 
+  /** Exams that wait for their next try are marked within a minute. */
+  async retryNow(): Promise<{ exams: number }> {
+    const now = new Date();
+    const { affected } = await this.examRepository.update(
+      {
+        status: CilsExamStatus.GRADING,
+        gradingAttempts: MoreThan(0),
+        gradeAt: MoreThan(now),
+        updatedAt: LessThan(new Date(now.getTime() - MARKING_MS)),
+      },
+      { gradeAt: now },
+    );
+    return { exams: affected ?? 0 };
+  }
+
   /** Two servers never mark the same exam. */
   private async claimDueExams(): Promise<CilsExam[]> {
     return this.dataSource.transaction(async (manager) => {
@@ -85,7 +97,7 @@ export class CilsGradingService {
       const parts = await this.partRepository.findBy({ examId: exam.id });
       await this.markOpenParts(parts);
       await this.explainAnswers(parts);
-      const moduleScores = this.addModules(parts);
+      const moduleScores = getModuleScores(parts);
       const { total, passed } = getExamResult(moduleScores);
       await this.examRepository.update(
         { id: exam.id, status: CilsExamStatus.GRADING },
@@ -126,24 +138,6 @@ export class CilsGradingService {
     for (const [id, text] of feedback) {
       await this.partRepository.update(id, { feedback: text });
     }
-  }
-
-  private addModules(parts: CilsExamPart[]): CilsModuleScores {
-    const scoreOf = (skill: CilsSkill, number: number): number => {
-      const score = parts.find(
-        (part) => part.skill === skill && part.part === number,
-      )?.score;
-      if (score === null || score === undefined) {
-        throw new Error(`${skill} part ${number} has no mark.`);
-      }
-      return score;
-    };
-    return Object.fromEntries(
-      CILS_SKILL_ORDER.map((skill) => [
-        skill,
-        getModuleScore([scoreOf(skill, 1), scoreOf(skill, 2)]),
-      ]),
-    ) as CilsModuleScores;
   }
 
   /** After 2, 4, 8... minutes, and then every hour until it works. */

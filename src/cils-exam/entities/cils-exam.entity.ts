@@ -7,7 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-import type { CilsModuleScores } from '../types/cils-exam.type';
+import type { CilsAdminMarks, CilsModuleScores } from '../types/cils-exam.type';
 import {
   CilsChargeSource,
   CilsExamStatus,
@@ -76,6 +76,25 @@ export class CilsExam {
 
   @Column({ type: 'boolean', nullable: true })
   passed: boolean | null;
+
+  /** Saved by the admin, but the student does not see them yet. */
+  @Column({ type: 'jsonb', nullable: true })
+  draftMarks: CilsAdminMarks | null;
+
+  /** At least one published mark comes from the admin. */
+  @Column({ type: 'boolean', default: false })
+  hasAdminMarks: boolean;
+
+  /** Only for admins. */
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  adminNote: string | null;
+
+  /** The last change of the marks or the note by an admin. */
+  @Column({ type: 'timestamptz', nullable: true })
+  reviewedAt: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  reviewedByAdminId: string | null;
 
   /** Null until the exam starts. */
   @Column({ type: 'varchar', length: 10, nullable: true })

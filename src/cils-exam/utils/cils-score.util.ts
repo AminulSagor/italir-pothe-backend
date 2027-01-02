@@ -8,7 +8,7 @@ import type {
   CilsResponse,
   CilsSetContent,
 } from '../types/cils-exam.type';
-import { CilsSkill } from '../types/cils-exam.type';
+import { CILS_SKILL_ORDER, CilsSkill } from '../types/cils-exam.type';
 import { hideExample } from './cils-cloze.util';
 import { CILS_RESPONSE_TYPES } from './cils-response.util';
 
@@ -17,6 +17,13 @@ export const MAX_MODULE_SCORE = 12;
 export const MAX_TOTAL_SCORE = 48;
 export const MODULE_PASS_MARK = 7;
 export const TOTAL_PASS_MARK = 28;
+
+interface MarkedPart {
+  skill: CilsSkill;
+  part: CilsPart;
+  score: number | null;
+  adminScore: number | null;
+}
 
 interface AnsweredPart {
   skill: CilsSkill;
@@ -114,6 +121,28 @@ export const scoreWithoutAi = (answered: AnsweredPart): number | null => {
  */
 export const getModuleScore = (partScores: [number, number]): number =>
   Math.round(Math.round((partScores[0] + partScores[1]) * 1000) / 1000);
+
+/** The mark that counts. */
+export const getMark = (part: MarkedPart): number | null =>
+  part.adminScore ?? part.score;
+
+/** Throws while a part has no mark. */
+export const getModuleScores = (parts: MarkedPart[]): CilsModuleScores => {
+  const markOf = (skill: CilsSkill, number: CilsPart): number => {
+    const part = parts.find(
+      (item) => item.skill === skill && item.part === number,
+    );
+    const mark = part ? getMark(part) : null;
+    if (mark === null) throw new Error(`${skill} part ${number} has no mark.`);
+    return mark;
+  };
+  return Object.fromEntries(
+    CILS_SKILL_ORDER.map((skill) => [
+      skill,
+      getModuleScore([markOf(skill, 1), markOf(skill, 2)]),
+    ]),
+  ) as CilsModuleScores;
+};
 
 /** Every module needs 7 of 12, and the exam 28 of 48. */
 export const getExamResult = (moduleScores: CilsModuleScores) => {

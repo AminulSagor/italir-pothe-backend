@@ -11,6 +11,7 @@ import { PackageStoreModule } from '../package-store/package-store.module';
 import { AdminCilsCreditsController } from './controllers/admin-cils-credits.controller';
 import { AdminCilsQuestionsController } from './controllers/admin-cils-questions.controller';
 import { AdminCilsSettingsController } from './controllers/admin-cils-settings.controller';
+import { AdminCilsSubmissionsController } from './controllers/admin-cils-submissions.controller';
 import { CilsCreditsController } from './controllers/cils-credits.controller';
 import { CilsExamsController } from './controllers/cils-exams.controller';
 import { CilsCreditGrant } from './entities/cils-credit-grant.entity';
@@ -31,6 +32,7 @@ import { CilsQuestionSetsService } from './services/cils-question-sets.service';
 import { CilsResultsService } from './services/cils-results.service';
 import { CilsSettingsService } from './services/cils-settings.service';
 import { CilsSpeakingService } from './services/cils-speaking.service';
+import { CilsSubmissionsService } from './services/cils-submissions.service';
 
 @Module({
   imports: [
@@ -53,6 +55,7 @@ import { CilsSpeakingService } from './services/cils-speaking.service';
     AdminCilsCreditsController,
     AdminCilsQuestionsController,
     AdminCilsSettingsController,
+    AdminCilsSubmissionsController,
     CilsCreditsController,
     CilsExamsController,
   ],
@@ -69,6 +72,7 @@ import { CilsSpeakingService } from './services/cils-speaking.service';
     CilsResultsService,
     CilsSettingsService,
     CilsSpeakingService,
+    CilsSubmissionsService,
     GeminiLiveService,
   ],
 })

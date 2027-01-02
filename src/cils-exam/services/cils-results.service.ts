@@ -19,6 +19,7 @@ import {
 } from '../types/cils-exam.type';
 import {
   getExamResult,
+  getMark,
   getModuleScore,
   MAX_MODULE_SCORE,
   MAX_PART_SCORE,
@@ -113,17 +114,26 @@ export class CilsResultsService {
         { id, status: CilsExamStatus.GRADED },
         { status: CilsExamStatus.PUBLISHED, publishedAt: new Date() },
       );
-      if (published.affected) await this.notify(id, userId);
+      if (published.affected) await this.notify(id, userId, false);
     }
   }
 
-  private async notify(examId: string, userId: string): Promise<void> {
+  /** An update is a result the student has already seen, with new marks. */
+  async notify(
+    examId: string,
+    userId: string,
+    isUpdate: boolean,
+  ): Promise<void> {
     try {
       await this.notificationsService.createSystemNotificationForUser({
         userId,
         type: NotificationType.SYSTEM,
-        title: 'Your CILS result is ready',
-        body: 'Open your exam to see your marks and feedback.',
+        title: isUpdate
+          ? 'Your CILS result has changed'
+          : 'Your CILS result is ready',
+        body: isUpdate
+          ? 'We checked your exam again. Open it to see your new marks.'
+          : 'Open your exam to see your marks and feedback.',
         deepLink: `italirpothe://cils-exams/${examId}/result`,
         priority: NotificationPriority.HIGH,
       });
@@ -164,7 +174,9 @@ export class CilsResultsService {
       isPublished ||
       skill === CilsSkill.LISTENING ||
       skill === CilsSkill.READING;
-    const [first, second] = parts.map((part) => part.score);
+    // A mark the admin has not published is not in here.
+    const marks = parts.map(getMark);
+    const [first, second] = marks;
     const score =
       publishedScore ??
       (hasMarks && first !== null && second !== null
@@ -175,11 +187,13 @@ export class CilsResultsService {
       score,
       maxScore: MAX_MODULE_SCORE,
       passed: score === null ? null : score >= MODULE_PASS_MARK,
-      parts: parts.map((part) => ({
+      parts: parts.map((part, position) => ({
         part: part.part,
         label: CILS_PART_TYPES[skill][part.part].label,
         score:
-          hasMarks && part.score !== null ? roundToTenth(part.score) : null,
+          hasMarks && marks[position] !== null
+            ? roundToTenth(marks[position])
+            : null,
         maxScore: MAX_PART_SCORE,
         feedback: isPublished ? part.feedback : null,
       })),
