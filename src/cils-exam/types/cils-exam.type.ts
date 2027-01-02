@@ -31,3 +31,14 @@ export enum CilsMediaStatus {
 }
 
 export type CilsSetContent = Record<string, unknown>;
+
+/** What a student answered in one part. */
+export type CilsResponse = Record<string, unknown>;
+
+export enum CilsExamStatus {
+  /** The questions are chosen, but the time has not started. */
+  PREPARED = 'prepared',
+  IN_PROGRESS = 'in_progress',
+  /** Finished by the student or by the clock. Waits for its marks. */
+  GRADING = 'grading',
+}
